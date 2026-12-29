@@ -3,9 +3,12 @@ package com.backup.viewer
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -90,7 +93,8 @@ class TabDef(val key: String, val title: String, val icon: String)
 val TABS = listOf(
     TabDef(CALLS, "السجلات", "📞"),
     TabDef(SMS, "الرسائل", "✉️"),
-    TabDef(CONTACTS, "جهات الاتصال", "👤")
+    TabDef(CONTACTS, "جهات الاتصال", "👤"),
+    TabDef(APPS, "التطبيقات", "📱")
 )
 
 @Composable
@@ -109,8 +113,8 @@ fun Viewer(
                 TABS.forEachIndexed { i, t ->
                     NavigationBarItem(
                         selected = tab == i, onClick = { tab = i },
-                        icon = { Text(t.icon, fontSize = 20.sp) },
-                        label = { Text(t.title, fontSize = 12.sp) }
+                        icon = { Text(t.icon, fontSize = 18.sp) },
+                        label = { Text(t.title, fontSize = 11.sp, maxLines = 1) }
                     )
                 }
             }
@@ -138,7 +142,14 @@ fun Viewer(
                     }
                 }
             }
-            Box(Modifier.weight(1f).fillMaxWidth()) { Section(TABS[tab].key, TABS[tab].title) }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                val activeKey = TABS[tab].key
+                if (activeKey == APPS) {
+                    AppsSection()
+                } else {
+                    Section(activeKey, TABS[tab].title)
+                }
+            }
         }
     }
 }
@@ -149,6 +160,22 @@ fun Header(
     subtitlePhone: String,
     onLogout: () -> Unit
 ) {
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(30_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+    val p = Engine.presence
+    val isOnline = Engine.isPresenceOnline(p, nowMs)
+    val net = if (p != null) Engine.networkLabel(p.networkType) else ""
+    val presenceText = when {
+        p == null -> "بانتظار حالة الاتصال"
+        isOnline -> "متصل بالإنترنت الآن" + if (net.isNotEmpty()) " ($net)" else ""
+        else -> "غير متصل • آخر اتصال: ${Engine.formatLastSeen(p.lastSeenMs, nowMs)}"
+    }
+
     Surface(color = MaterialTheme.colorScheme.primary, shadowElevation = 4.dp) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
@@ -161,8 +188,21 @@ fun Header(
                     fontWeight = FontWeight.Bold,
                     fontSize = 17.sp
                 )
+                Spacer(Modifier.height(2.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (isOnline) Color(0xFF6EE7B7) else Color(0xFFCBD5E1))
+                    )
+                    Text(presenceText, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
                 val info = if (subtitlePhone.isNotBlank()) "$subtitlePhone • ${Engine.status}" else Engine.status
-                Text(info, color = Color(0xCCFFFFFF), fontSize = 12.sp)
+                Text(info, color = Color(0xCCFFFFFF), fontSize = 11.sp)
             }
             TextButton(onClick = onLogout) { Text("خروج", color = Color.White) }
         }

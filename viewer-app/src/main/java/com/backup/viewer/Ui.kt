@@ -346,3 +346,80 @@ fun Section(section: String, title: String) {
         }
     }
 }
+
+@Composable
+fun AppsSection() {
+    val ctx = LocalContext.current
+    var query by remember { mutableStateOf("") }
+    val apps = Engine.appsList
+    val q = query.trim()
+    val filtered = remember(apps, q) {
+        if (q.isEmpty()) apps
+        else apps.filter {
+            it.name.contains(q, ignoreCase = true) ||
+                it.packageName.contains(q, ignoreCase = true)
+        }
+    }
+    val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null) {
+            val content = apps.joinToString("\n") { a ->
+                if (a.packageName.isNotBlank()) "${a.name} | ${a.packageName}" else a.name
+            } + "\n"
+            val ok = try {
+                ctx.contentResolver.openOutputStream(uri)?.use { o ->
+                    o.write(content.toByteArray(Charsets.UTF_8))
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
+            Toast.makeText(ctx, if (ok) "تم حفظ قائمة التطبيقات" else "تعذر الحفظ", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            singleLine = true,
+            placeholder = { Text("بحث في التطبيقات المثبتة") },
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth().padding(12.dp, 10.dp, 12.dp, 2.dp)
+        )
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            val updated = if (Engine.appsUpdatedAtMs > 0L) " • ${Engine.formatLastSeen(Engine.appsUpdatedAtMs)}" else ""
+            Text("${filtered.size} تطبيق$updated", Modifier.weight(1f), fontSize = 13.sp, color = Color.Gray)
+            TextButton(onClick = { saver.launch("apps.txt") }, enabled = apps.isNotEmpty()) {
+                Text("حفظ كملف TXT")
+            }
+        }
+        if (filtered.isEmpty()) {
+            EmptyBox(
+                if (apps.isEmpty()) "بانتظار مزامنة أسماء التطبيقات المثبتة من التطبيق 11..."
+                else "لا توجد تطبيقات مطابقة للبحث"
+            )
+        } else {
+            LazyColumn(
+                Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(filtered) { appItem ->
+                    CardBox {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Avatar(appItem.name.take(1).uppercase().ifEmpty { "A" }, Color(0xFF2563EB))
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(appItem.name, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                if (appItem.packageName.isNotBlank()) {
+                                    Text(appItem.packageName, fontSize = 12.sp, color = Color.Gray)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

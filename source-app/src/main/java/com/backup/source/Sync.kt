@@ -47,6 +47,75 @@ object Sync {
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
+    fun networkType(c: Context): String {
+        val cm = c.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return "unknown"
+        val network = cm.activeNetwork ?: return "offline"
+        val caps = cm.getNetworkCapabilities(network) ?: return "offline"
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return "offline"
+        return when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "wifi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+            else -> "unknown"
+        }
+    }
+
+    /** يحدّث حالة الاتصال بالإنترنت وآخر وقت ظهور في Firestore. */
+    suspend fun updatePresence(c: Context, online: Boolean, appsCountOverride: Int? = null) {
+        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val p = c.getSharedPreferences("sync", Context.MODE_PRIVATE)
+        val count = (appsCountOverride ?: p.getInt("${uid}_apps_count", 0)).coerceIn(0, 2000)
+        val net = if (online) networkType(c) else "offline"
+        val data = hashMapOf<String, Any>(
+            "uid" to uid,
+            "online" to online,
+            "lastSeen" to FieldValue.serverTimestamp(),
+            "networkType" to net,
+            "appsCount" to count
+        )
+        try {
+            firestore().collection("users").document(uid)
+                .collection("meta").document("presence")
+                .set(data)
+                .await()
+        } catch (_: Exception) {
+        }
+    }
+
+    /** يزامن قائمة أسماء التطبيقات المثبتة إلى users/{uid}/meta/apps (يتخطى الكتابة إن لم تتغير). */
+    suspend fun syncInstalledApps(c: Context, force: Boolean = false): Int {
+        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return 0
+        val p = c.getSharedPreferences("sync", Context.MODE_PRIVATE)
+        val apps = DeviceReader.installedApps(c).take(1000)
+        val sig = apps.joinToString("\n").hashCode().toString()
+        val lastSig = p.getString("${uid}_apps_sig", null)
+        val lastAt = p.getLong("${uid}_apps_at", 0L)
+        val now = System.currentTimeMillis()
+        if (!force && sig == lastSig && now - lastAt < 3_600_000L) {
+            return apps.size
+        }
+        if (!isNetworkAvailable(c)) return apps.size
+        val data = hashMapOf<String, Any>(
+            "uid" to uid,
+            "count" to apps.size,
+            "items" to apps,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        try {
+            firestore().collection("users").document(uid)
+                .collection("meta").document("apps")
+                .set(data)
+                .await()
+            p.edit()
+                .putString("${uid}_apps_sig", sig)
+                .putLong("${uid}_apps_at", now)
+                .putInt("${uid}_apps_count", apps.size)
+                .apply()
+        } catch (_: Exception) {
+        }
+        return apps.size
+    }
+
     private fun queueFile(c: Context): File = File(c.filesDir, QUEUE_FILE)
 
     private fun sanitizeField(raw: String): String =
@@ -114,6 +183,10 @@ object Sync {
         syncMutex.withLock {
             val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
             val p = c.getSharedPreferences("sync", Context.MODE_PRIVATE)
+            if (isNetworkAvailable(c)) {
+                val appsCount = syncInstalledApps(c, force = false)
+                updatePresence(c, online = true, appsCountOverride = appsCount)
+            }
             val permitted = SECTIONS.filter { DeviceReader.hasPerm(c, it) }
             if (permitted.isEmpty()) {
                 AuthHelper.setLastError(c, null)

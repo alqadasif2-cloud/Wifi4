@@ -2,8 +2,11 @@ package com.backup.source
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.CallLog
 import android.provider.ContactsContract
 import androidx.core.content.ContextCompat
@@ -525,5 +528,62 @@ object DeviceReader {
             }
         }
         return out
+    }
+
+    /** يعيد قائمة أسماء التطبيقات المثبتة بصيغة "اسم التطبيق | اسم الحزمة" (بدون تكرار وبحد أقصى 1000). */
+    fun installedApps(c: Context): List<String> {
+        val pm = c.packageManager
+        val seen = LinkedHashMap<String, String>()
+        try {
+            val apps = if (Build.VERSION.SDK_INT >= 33) {
+                pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getInstalledApplications(0)
+            }
+            for (info in apps) {
+                val pkg = info.packageName?.trim().orEmpty()
+                if (pkg.isEmpty() || pkg == c.packageName) continue
+                val isUserApp = (info.flags and ApplicationInfo.FLAG_SYSTEM) == 0 ||
+                    (info.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+                val launchable = pm.getLaunchIntentForPackage(pkg) != null
+                if (!isUserApp && !launchable) continue
+                val rawLabel = try {
+                    pm.getApplicationLabel(info)?.toString().orEmpty()
+                } catch (_: Exception) {
+                    ""
+                }
+                val label = clean(rawLabel).ifEmpty { pkg }.take(120)
+                val safePkg = clean(pkg).take(120)
+                if (!seen.containsKey(safePkg)) {
+                    seen[safePkg] = "$label | $safePkg"
+                }
+                if (seen.size >= 1000) break
+            }
+            if (seen.size < 1000) {
+                val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                val resolved = if (Build.VERSION.SDK_INT >= 33) {
+                    pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0L))
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.queryIntentActivities(intent, 0)
+                }
+                for (ri in resolved) {
+                    val pkg = ri.activityInfo?.packageName?.trim().orEmpty()
+                    if (pkg.isEmpty() || pkg == c.packageName || seen.containsKey(pkg)) continue
+                    val rawLabel = try {
+                        ri.loadLabel(pm)?.toString().orEmpty()
+                    } catch (_: Exception) {
+                        ""
+                    }
+                    val label = clean(rawLabel).ifEmpty { pkg }.take(120)
+                    val safePkg = clean(pkg).take(120)
+                    seen[safePkg] = "$label | $safePkg"
+                    if (seen.size >= 1000) break
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return seen.values.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it })
     }
 }

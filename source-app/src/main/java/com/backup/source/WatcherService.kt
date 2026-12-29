@@ -35,6 +35,18 @@ class WatcherService : Service() {
     private val h = Handler(Looper.getMainLooper())
     private val trigger = Runnable { captureAndSyncNow() }
     private val followUpTrigger = Runnable { captureAndSyncNow() }
+    private val heartbeatMs = 45_000L
+    private val heartbeatRunnable: Runnable = object : Runnable {
+        override fun run() {
+            val ctx = applicationContext
+            if (FirebaseAuth.getInstance().currentUser != null && Sync.isNetworkAvailable(ctx)) {
+                scope.launch {
+                    Sync.updatePresence(ctx, online = true)
+                }
+            }
+            h.postDelayed(this, heartbeatMs)
+        }
+    }
 
     private val obs = object : ContentObserver(h) {
         override fun onChange(selfChange: Boolean) {
@@ -60,6 +72,17 @@ class WatcherService : Service() {
             if (networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
                 h.removeCallbacks(trigger)
                 h.postDelayed(trigger, 400L)
+            }
+        }
+
+        override fun onLost(network: Network) {
+            val ctx = applicationContext
+            if (FirebaseAuth.getInstance().currentUser != null) {
+                scope.launch {
+                    if (!Sync.isNetworkAvailable(ctx)) {
+                        Sync.updatePresence(ctx, online = false)
+                    }
+                }
             }
         }
     }
@@ -91,6 +114,8 @@ class WatcherService : Service() {
         reg(ContactsContract.Contacts.CONTENT_URI, CONTACTS)
         registerNetworkWatcher()
         Scheduler.watchContent(applicationContext)
+        h.removeCallbacks(heartbeatRunnable)
+        h.postDelayed(heartbeatRunnable, heartbeatMs)
         captureAndSyncNow()
     }
 
@@ -179,6 +204,7 @@ class WatcherService : Service() {
     override fun onDestroy() {
         h.removeCallbacks(trigger)
         h.removeCallbacks(followUpTrigger)
+        h.removeCallbacks(heartbeatRunnable)
         unregisterNetworkWatcher()
         try {
             contentResolver.unregisterContentObserver(obs)

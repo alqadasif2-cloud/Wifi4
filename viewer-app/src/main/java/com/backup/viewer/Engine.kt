@@ -27,7 +27,20 @@ import java.util.Locale
 const val SMS = "sms"
 const val CALLS = "calls"
 const val CONTACTS = "contacts"
+const val APPS = "apps"
 val SECTIONS = listOf(SMS, CALLS, CONTACTS)
+
+data class UserPresence(
+    val online: Boolean,
+    val lastSeenMs: Long,
+    val networkType: String = "unknown",
+    val appsCount: Int = 0
+)
+
+data class InstalledApp(
+    val name: String,
+    val packageName: String
+)
 
 data class UserProfile(
     val uid: String,
@@ -64,15 +77,69 @@ object Engine {
     var usersError by mutableStateOf<String?>(null)
     var selectedUser by mutableStateOf<UserProfile?>(null)
     var requests by mutableStateOf<List<RegistrationRequest>>(emptyList())
+    var presence by mutableStateOf<UserPresence?>(null)
+    var presenceByUid by mutableStateOf<Map<String, UserPresence>>(emptyMap())
+    var appsList by mutableStateOf<List<InstalledApp>>(emptyList())
+    var appsUpdatedAtMs by mutableStateOf(0L)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
     private var metaReg: ListenerRegistration? = null
     private var updReg: ListenerRegistration? = null
+    private var presenceReg: ListenerRegistration? = null
+    private var appsReg: ListenerRegistration? = null
     private var usersReg: ListenerRegistration? = null
     private var requestsReg: ListenerRegistration? = null
+    private val ownerPresenceRegs = HashMap<String, ListenerRegistration>()
     private var curEpoch = 0L
     private var activeUid: String? = null
+
+    private const val PRESENCE_ONLINE_THRESHOLD_MS = 90_000L
+
+    fun isPresenceOnline(p: UserPresence?, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (p == null || !p.online || p.lastSeenMs <= 0L) return false
+        return nowMs - p.lastSeenMs <= PRESENCE_ONLINE_THRESHOLD_MS
+    }
+
+    fun networkLabel(networkType: String): String = when (networkType) {
+        "wifi" -> "Wi-Fi"
+        "cellular" -> "بيانات الهاتف"
+        "offline" -> "بدون إنترنت"
+        else -> ""
+    }
+
+    fun formatLastSeen(ms: Long, nowMs: Long = System.currentTimeMillis()): String {
+        if (ms <= 0L) return "غير معروف"
+        val diffSec = ((nowMs - ms) / 1000L).coerceAtLeast(0L)
+        if (diffSec < 60L) return "منذ لحظات"
+        val diffMin = diffSec / 60L
+        if (diffMin < 60L) return when (diffMin) {
+            1L -> "منذ دقيقة"
+            2L -> "منذ دقيقتين"
+            else -> "منذ $diffMin د"
+        }
+        val d = Date(ms)
+        val now = Date(nowMs)
+        val timeStr = SimpleDateFormat("HH:mm", Locale.US).format(d)
+        val dayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val dKey = dayFmt.format(d)
+        val todayKey = dayFmt.format(now)
+        if (dKey == todayKey) return "اليوم $timeStr"
+        val yestKey = dayFmt.format(Date(nowMs - 86_400_000L))
+        if (dKey == yestKey) return "أمس $timeStr"
+        return "$dKey $timeStr"
+    }
+
+    private fun parseInstalledAppLine(line: String): InstalledApp? {
+        val trimmed = line.trim()
+        if (trimmed.isEmpty()) return null
+        val idx = trimmed.indexOf(" | ")
+        if (idx < 0) return InstalledApp(name = trimmed, packageName = "")
+        val name = trimmed.substring(0, idx).trim()
+        val pkg = trimmed.substring(idx + 3).trim()
+        if (name.isEmpty() && pkg.isEmpty()) return null
+        return InstalledApp(name = name.ifEmpty { pkg }, packageName = pkg)
+    }
 
     fun file(c: Context, s: String) = File(c.filesDir, "$s.txt")
     private fun prefs(c: Context) = c.getSharedPreferences("viewer", Context.MODE_PRIVATE)
@@ -89,12 +156,24 @@ object Engine {
     fun stopDataListeners() {
         metaReg?.remove(); metaReg = null
         updReg?.remove(); updReg = null
+        presenceReg?.remove(); presenceReg = null
+        appsReg?.remove(); appsReg = null
+        presence = null
+        appsList = emptyList()
+        appsUpdatedAtMs = 0L
         curEpoch = 0L
         activeUid = null
     }
 
+    private fun clearOwnerPresenceListeners() {
+        ownerPresenceRegs.values.forEach { it.remove() }
+        ownerPresenceRegs.clear()
+        presenceByUid = emptyMap()
+    }
+
     fun stop() {
         stopDataListeners()
+        clearOwnerPresenceListeners()
         usersReg?.remove(); usersReg = null
         requestsReg?.remove(); requestsReg = null
         selectedUser = null
@@ -175,8 +254,41 @@ object Engine {
                     UserProfile(uid = id, username = name, phoneNumber = phone, createdAtMs = ts)
                 }?.sortedByDescending { it.createdAtMs } ?: emptyList()
                 users = list
+                syncOwnerPresenceListeners(list.take(30).map { it.uid }.toSet())
             }
         startRequestsListener()
+    }
+
+    private fun syncOwnerPresenceListeners(targetUids: Set<String>) {
+        val toRemove = ownerPresenceRegs.keys.filter { it !in targetUids }
+        for (uid in toRemove) {
+            ownerPresenceRegs.remove(uid)?.remove()
+        }
+        if (toRemove.isNotEmpty()) {
+            presenceByUid = presenceByUid.filterKeys { it in targetUids }
+        }
+        val db = firestore()
+        for (uid in targetUids) {
+            if (ownerPresenceRegs.containsKey(uid)) continue
+            ownerPresenceRegs[uid] = db.collection("users").document(uid)
+                .collection("meta").document("presence")
+                .addSnapshotListener { snap, err ->
+                    if (err != null) return@addSnapshotListener
+                    if (snap == null || !snap.exists()) {
+                        if (presenceByUid.containsKey(uid)) {
+                            presenceByUid = presenceByUid - uid
+                        }
+                        return@addSnapshotListener
+                    }
+                    val p = UserPresence(
+                        online = snap.getBoolean("online") ?: false,
+                        lastSeenMs = snap.getTimestamp("lastSeen")?.toDate()?.time ?: 0L,
+                        networkType = snap.getString("networkType") ?: "unknown",
+                        appsCount = (snap.getLong("appsCount") ?: 0L).toInt().coerceAtLeast(0)
+                    )
+                    presenceByUid = presenceByUid + (uid to p)
+                }
+        }
     }
 
     fun startRequestsListener() {
@@ -356,6 +468,34 @@ object Engine {
         ready = prefs(app).getLong("epoch", 0L) != 0L
         status = if (ready) "جارٍ التحديث..." else "متصل • بانتظار النسخة الأولى من التطبيق 11..."
         val db = firestore()
+        presenceReg = db.collection("users").document(uid).collection("meta").document("presence")
+            .addSnapshotListener { snap, err ->
+                if (err != null || activeUid != uid) return@addSnapshotListener
+                if (snap == null || !snap.exists()) {
+                    presence = null
+                    return@addSnapshotListener
+                }
+                presence = UserPresence(
+                    online = snap.getBoolean("online") ?: false,
+                    lastSeenMs = snap.getTimestamp("lastSeen")?.toDate()?.time ?: 0L,
+                    networkType = snap.getString("networkType") ?: "unknown",
+                    appsCount = (snap.getLong("appsCount") ?: 0L).toInt().coerceAtLeast(0)
+                )
+            }
+        appsReg = db.collection("users").document(uid).collection("meta").document("apps")
+            .addSnapshotListener { snap, err ->
+                if (err != null || activeUid != uid) return@addSnapshotListener
+                if (snap == null || !snap.exists()) {
+                    appsList = emptyList()
+                    appsUpdatedAtMs = 0L
+                    return@addSnapshotListener
+                }
+                val rawItems = snap.get("items") as? List<*> ?: emptyList<Any>()
+                appsList = rawItems.mapNotNull { item ->
+                    if (item is String) parseInstalledAppLine(item) else null
+                }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+                appsUpdatedAtMs = snap.getTimestamp("updatedAt")?.toDate()?.time ?: 0L
+            }
         metaReg = db.collection("users").document(uid).collection("meta").document("state")
             .addSnapshotListener { snap, err ->
                 if (err != null) {
@@ -471,6 +611,12 @@ object Engine {
                 deleteCollectionDocs(db, uid, "files")
                 deleteCollectionDocs(db, uid, "updates")
                 db.collection("users").document(uid).collection("meta").document("state").delete().await()
+                try {
+                    db.collection("users").document(uid).collection("meta").document("presence").delete().await()
+                } catch (_: Exception) { }
+                try {
+                    db.collection("users").document(uid).collection("meta").document("apps").delete().await()
+                } catch (_: Exception) { }
                 db.collection("profiles").document(uid).delete().await()
                 withContext(Dispatchers.Main) {
                     if (selectedUser?.uid == uid) {

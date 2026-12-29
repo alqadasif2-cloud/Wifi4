@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Download,
+  LayoutGrid,
   Loader2,
   Mail,
   Phone,
@@ -24,11 +25,17 @@ import { RegistrationRequest, UserProfile, normalizeUsername } from '../firebase
 import { PhoneCountryInput } from './PhoneCountryInput';
 import {
   BackupRecord,
+  InstalledAppItem,
+  PresenceInfo,
   SectionKey,
+  buildAppsTxtContent,
   buildCallDetails,
   buildTxtContent,
   dayLabel,
   durText,
+  formatLastSeenArabic,
+  formatNetworkLabel,
+  isPresenceOnline,
   kindColor,
   parseRecordsForUi,
   timeOf,
@@ -61,12 +68,19 @@ interface ViewerPhoneProps {
   requests?: RegistrationRequest[];
   onApproveRequest?: (req: RegistrationRequest) => Promise<string | null>;
   onRejectRequest?: (req: RegistrationRequest) => Promise<string | null>;
+  apps?: InstalledAppItem[];
+  appsUpdatedAtMs?: number;
+  presence?: PresenceInfo | null;
+  presenceByUid?: Record<string, PresenceInfo>;
 }
 
-const TABS: Array<{ key: SectionKey; title: string; icon: React.ReactNode }> = [
+type ViewerTabKey = SectionKey | 'apps';
+
+const TABS: Array<{ key: ViewerTabKey; title: string; icon: React.ReactNode }> = [
   { key: 'calls', title: 'السجلات', icon: <Phone className="h-4 w-4" /> },
   { key: 'sms', title: 'الرسائل', icon: <Mail className="h-4 w-4" /> },
   { key: 'contacts', title: 'جهات الاتصال', icon: <User className="h-4 w-4" /> },
+  { key: 'apps', title: 'التطبيقات', icon: <LayoutGrid className="h-4 w-4" /> },
 ];
 
 export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
@@ -96,6 +110,10 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
   requests = [],
   onApproveRequest,
   onRejectRequest,
+  apps = [],
+  appsUpdatedAtMs = 0,
+  presence = null,
+  presenceByUid = {},
 }) => {
   const [userSearch, setUserSearch] = useState('');
   const [directInput, setDirectInput] = useState('');
@@ -111,13 +129,20 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
   const [deletingUid, setDeletingUid] = useState<string | null>(null);
   const [impersonatingUid, setImpersonatingUid] = useState<string | null>(null);
   const [decidingUid, setDecidingUid] = useState<string | null>(null);
-  const [tab, setTab] = useState<SectionKey>('calls');
-  const [queryByTab, setQueryByTab] = useState<Record<SectionKey, string>>({
+  const [tab, setTab] = useState<ViewerTabKey>('calls');
+  const [queryByTab, setQueryByTab] = useState<Record<ViewerTabKey, string>>({
     calls: '',
     sms: '',
     contacts: '',
+    apps: '',
   });
   const [expandedCalls, setExpandedCalls] = useState<Record<string, boolean>>({});
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  React.useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const activeTabDef = TABS.find((t) => t.key === tab) || TABS[0];
   const query = queryByTab[tab];
@@ -164,7 +189,16 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
     );
   };
 
+  const filteredApps = useMemo(() => {
+    const q = queryByTab.apps.trim().toLowerCase();
+    if (!q) return apps;
+    return apps.filter(
+      (a) => a.name.toLowerCase().includes(q) || a.packageName.toLowerCase().includes(q)
+    );
+  }, [apps, queryByTab.apps]);
+
   const filteredRecords = useMemo(() => {
+    if (tab === 'apps') return [];
     const ordered = parseRecordsForUi(records, tab);
     const q = query.trim().toLowerCase();
     if (!q) return ordered;
@@ -176,6 +210,7 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
   }, [records, tab, query, contactNameMap]);
 
   const groupedRows = useMemo(() => {
+    if (tab === 'apps') return [];
     const out: Array<{ type: 'head'; key: string; label: string } | { type: 'entry'; record: BackupRecord }> = [];
     let last = '';
     for (const r of filteredRecords) {
@@ -194,7 +229,7 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
   }, [filteredRecords, tab]);
 
   const handleSaveTxt = () => {
-    const txt = buildTxtContent(records, tab);
+    const txt = tab === 'apps' ? buildAppsTxtContent(apps) : buildTxtContent(records, tab);
     if (!txt) {
       onNotify('لا توجد بيانات لحفظها');
       return;
@@ -210,6 +245,9 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
     URL.revokeObjectURL(url);
     onNotify(`تم حفظ الملف ${tab}.txt`);
   };
+
+  const activeUserOnline = isPresenceOnline(presence, nowMs);
+  const activeNetworkLabel = formatNetworkLabel(presence?.networkType);
 
   const callSymbol = (kind: string) => {
     switch (kind) {
@@ -655,6 +693,26 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
                             </p>
                           </div>
                         </div>
+                        {presenceByUid[u.uid] && (() => {
+                          const p = presenceByUid[u.uid];
+                          const uOnline = isPresenceOnline(p, nowMs);
+                          const net = formatNetworkLabel(p.networkType);
+                          return (
+                            <div className="mt-2 flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5 text-[10px]">
+                              <span className={`inline-flex items-center gap-1.5 font-semibold ${uOnline ? 'text-emerald-700' : 'text-slate-600'}`}>
+                                <span className={`h-2 w-2 rounded-full ${uOnline ? 'bg-emerald-500' : 'bg-slate-400'}`} />
+                                {uOnline
+                                  ? `متصل الآن${net ? ` (${net})` : ''}`
+                                  : `غير متصل • آخر اتصال: ${formatLastSeenArabic(p.lastSeenMs, nowMs)}`}
+                              </span>
+                              {p.appsCount > 0 && (
+                                <span className="shrink-0 font-medium text-slate-500 tabular-nums">
+                                  {p.appsCount} تطبيق
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
                         <div className="mt-2 rounded-lg bg-slate-50 px-2.5 py-1.5 text-[10px] text-slate-500">
                           <p>الدخول: اسم المستخدم فقط</p>
                           <p className="truncate font-mono" dir="ltr">UID: {u.uid}</p>
@@ -741,7 +799,23 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
               <h4 className="font-display text-lg font-bold leading-tight">
                 النسخ الاحتياطية • <span dir="ltr">{selectedUser?.username || username}</span>
               </h4>
-              <p className="truncate text-[11px] text-white/80 tabular-nums">
+              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-white/90">
+                <span className="inline-flex items-center gap-1.5 font-semibold">
+                  <span
+                    className={`h-2 w-2 shrink-0 rounded-full ${
+                      activeUserOnline ? 'bg-emerald-300' : 'bg-slate-300'
+                    }`}
+                  />
+                  {presence
+                    ? activeUserOnline
+                      ? `متصل بالإنترنت${activeNetworkLabel ? ` (${activeNetworkLabel})` : ''}`
+                      : `غير متصل • آخر اتصال: ${formatLastSeenArabic(presence.lastSeenMs, nowMs)}`
+                    : isOnline
+                      ? 'متصل بالإنترنت'
+                      : 'غير متصل'}
+                </span>
+              </div>
+              <p className="truncate text-[10px] text-white/75 tabular-nums">
                 {selectedUser?.phoneNumber ? `${selectedUser.phoneNumber} • ${engineStatus}` : engineStatus}
               </p>
             </div>
@@ -785,10 +859,15 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
               />
             </div>
             <div className="mt-1.5 flex items-center justify-between px-1">
-              <span className="text-xs text-slate-500 tabular-nums">{filteredRecords.length} عنصر</span>
+              <span className="text-xs text-slate-500 tabular-nums">
+                {tab === 'apps' ? `${filteredApps.length} تطبيق` : `${filteredRecords.length} عنصر`}
+                {tab === 'apps' && appsUpdatedAtMs > 0
+                  ? ` • ${formatLastSeenArabic(appsUpdatedAtMs, nowMs)}`
+                  : ''}
+              </span>
               <button
                 type="button"
-                disabled={!engineReady}
+                disabled={tab === 'apps' ? apps.length === 0 : !engineReady}
                 onClick={handleSaveTxt}
                 className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-[#2563EB] transition hover:bg-blue-50 disabled:opacity-40"
               >
@@ -800,7 +879,42 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
 
           {/* LazyColumn Feed */}
           <div className="phone-scroll flex-1 overflow-y-auto px-3 py-2">
-            {!engineReady ? (
+            {tab === 'apps' ? (
+              filteredApps.length === 0 ? (
+                <div className="flex h-full items-center justify-center px-6 text-center">
+                  <p className="text-xs leading-relaxed text-slate-500">
+                    {apps.length === 0
+                      ? 'بانتظار مزامنة أسماء التطبيقات المثبتة من التطبيق 11...'
+                      : 'لا توجد تطبيقات مطابقة للبحث'}
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2 pb-2">
+                  {filteredApps.map((appItem, idx) => (
+                    <div
+                      key={`${appItem.packageName || appItem.name}-${idx}`}
+                      className="rounded-2xl bg-white p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.06)]"
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-base font-bold text-[#2563EB]">
+                          {appItem.name.slice(0, 1).toUpperCase() || 'A'}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-bold text-slate-900" dir="auto">
+                            {appItem.name}
+                          </p>
+                          {appItem.packageName && (
+                            <p className="truncate font-mono text-[11px] text-slate-500" dir="ltr">
+                              {appItem.packageName}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )
+            ) : !engineReady ? (
               <div className="flex h-full items-center justify-center px-6 text-center">
                 <p className="text-xs leading-relaxed text-slate-500">
                   بانتظار النسخة الأولى من هاتفك...
@@ -964,7 +1078,7 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
           </div>
 
           {/* Material 3 Bottom NavigationBar */}
-          <div className="grid h-16 shrink-0 grid-cols-3 border-t border-slate-200 bg-white px-2">
+          <div className="grid h-16 shrink-0 grid-cols-4 border-t border-slate-200 bg-white px-1">
             {TABS.map((t) => {
               const selected = tab === t.key;
               return (
@@ -975,13 +1089,13 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
                   className="flex flex-col items-center justify-center gap-1"
                 >
                   <span
-                    className={`flex h-7 w-14 items-center justify-center rounded-full transition-colors ${
+                    className={`flex h-7 w-11 items-center justify-center rounded-full transition-colors ${
                       selected ? 'bg-[#DBE7FF] text-[#1E3A8A]' : 'text-slate-500'
                     }`}
                   >
                     {t.icon}
                   </span>
-                  <span className={`text-[11px] ${selected ? 'font-bold text-slate-900' : 'text-slate-600'}`}>
+                  <span className={`whitespace-nowrap text-[10px] ${selected ? 'font-bold text-slate-900' : 'text-slate-600'}`}>
                     {t.title}
                   </span>
                 </button>

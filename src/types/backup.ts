@@ -159,3 +159,81 @@ export function kindColor(k: string): string {
       return '#6B7280';
   }
 }
+
+export interface InstalledAppItem {
+  name: string;
+  packageName: string;
+}
+
+export type NetworkKind = 'wifi' | 'cellular' | 'offline' | 'unknown';
+
+export interface PresenceInfo {
+  online: boolean;
+  lastSeenMs: number;
+  networkType: NetworkKind;
+  appsCount: number;
+}
+
+export const PRESENCE_ONLINE_THRESHOLD_MS = 90_000;
+
+export function formatAppLine(app: InstalledAppItem): string {
+  const name = cleanField(app.name) || cleanField(app.packageName) || 'تطبيق';
+  const pkg = cleanField(app.packageName);
+  return pkg ? `${name} | ${pkg}` : name;
+}
+
+export function parseAppLine(line: string): InstalledAppItem | null {
+  const trimmed = line.trim();
+  if (!trimmed) return null;
+  const idx = trimmed.indexOf(' | ');
+  if (idx === -1) {
+    return { name: trimmed, packageName: '' };
+  }
+  const name = trimmed.slice(0, idx).trim();
+  const packageName = trimmed.slice(idx + 3).trim();
+  if (!name && !packageName) return null;
+  return { name: name || packageName, packageName };
+}
+
+export function buildAppsTxtContent(apps: InstalledAppItem[]): string {
+  if (apps.length === 0) return '';
+  return apps.map(formatAppLine).join('\n') + '\n';
+}
+
+export function isPresenceOnline(presence: PresenceInfo | null | undefined, nowMs = Date.now()): boolean {
+  if (!presence || !presence.online || presence.lastSeenMs <= 0) return false;
+  return nowMs - presence.lastSeenMs <= PRESENCE_ONLINE_THRESHOLD_MS;
+}
+
+export function formatNetworkLabel(networkType?: string): string {
+  switch (networkType) {
+    case 'wifi':
+      return 'Wi-Fi';
+    case 'cellular':
+      return 'بيانات الهاتف';
+    case 'offline':
+      return 'بدون إنترنت';
+    default:
+      return '';
+  }
+}
+
+export function formatLastSeenArabic(lastSeenMs: number, nowMs = Date.now()): string {
+  if (!lastSeenMs || lastSeenMs <= 0) return 'غير معروف';
+  const diffSec = Math.max(0, Math.floor((nowMs - lastSeenMs) / 1000));
+  if (diffSec < 60) return 'منذ لحظات';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return diffMin === 1 ? 'منذ دقيقة' : diffMin === 2 ? 'منذ دقيقتين' : `منذ ${diffMin} د`;
+  const d = new Date(lastSeenMs);
+  const now = new Date(nowMs);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const timeStr = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const todayKey = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const dKey = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  if (dKey === todayKey) return `اليوم ${timeStr}`;
+  const yest = new Date(nowMs - 86_400_000);
+  const yestKey = `${yest.getFullYear()}-${pad(yest.getMonth() + 1)}-${pad(yest.getDate())}`;
+  if (dKey === yestKey) return `أمس ${timeStr}`;
+  return `${dKey} ${timeStr}`;
+}
+

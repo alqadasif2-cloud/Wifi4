@@ -29,7 +29,17 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
-import { BackupRecord, SectionKey, buildTxtContent, recordToLine } from './types/backup';
+import {
+  BackupRecord,
+  InstalledAppItem,
+  NetworkKind,
+  PresenceInfo,
+  SectionKey,
+  buildTxtContent,
+  formatAppLine,
+  parseAppLine,
+  recordToLine,
+} from './types/backup';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -593,6 +603,109 @@ export function subscribeBackupUpdates(
   );
 }
 
+export async function syncPresence(
+  uid: string,
+  online: boolean,
+  networkType: NetworkKind,
+  appsCount: number
+): Promise<void> {
+  const safeCount = Math.max(0, Math.min(2000, Math.floor(appsCount)));
+  const safeNet: NetworkKind =
+    networkType === 'wifi' || networkType === 'cellular' || networkType === 'offline'
+      ? networkType
+      : 'unknown';
+  await setDoc(doc(db, 'users', uid, 'meta', 'presence'), {
+    uid,
+    online,
+    lastSeen: serverTimestamp(),
+    networkType: safeNet,
+    appsCount: safeCount,
+  });
+}
+
+export async function syncInstalledApps(
+  uid: string,
+  apps: InstalledAppItem[]
+): Promise<number> {
+  const unique = new Map<string, string>();
+  for (const app of apps) {
+    const line = formatAppLine(app).slice(0, 240);
+    if (!line) continue;
+    const key = (app.packageName || app.name).toLowerCase();
+    if (!unique.has(key)) unique.set(key, line);
+    if (unique.size >= 1000) break;
+  }
+  const items = Array.from(unique.values()).sort((a, b) => a.localeCompare(b, 'ar'));
+  await setDoc(doc(db, 'users', uid, 'meta', 'apps'), {
+    uid,
+    count: items.length,
+    items,
+    updatedAt: serverTimestamp(),
+  });
+  return items.length;
+}
+
+export function subscribeUserPresence(
+  uid: string,
+  onData: (presence: PresenceInfo | null) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'users', uid, 'meta', 'presence'),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      const d = snap.data();
+      const rawNet = d.networkType;
+      const networkType: NetworkKind =
+        rawNet === 'wifi' || rawNet === 'cellular' || rawNet === 'offline' ? rawNet : 'unknown';
+      const ts = d.lastSeen?.toMillis?.() ?? 0;
+      onData({
+        online: Boolean(d.online),
+        lastSeenMs: typeof ts === 'number' ? ts : 0,
+        networkType,
+        appsCount: Math.max(0, Number(d.appsCount || 0)),
+      });
+    },
+    (error) => {
+      onError?.(error instanceof Error ? error : new Error(String(error)));
+    }
+  );
+}
+
+export function subscribeUserApps(
+  uid: string,
+  onData: (apps: InstalledAppItem[], updatedAtMs: number) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'users', uid, 'meta', 'apps'),
+    (snap) => {
+      if (!snap.exists()) {
+        onData([], 0);
+        return;
+      }
+      const d = snap.data();
+      const rawItems = Array.isArray(d.items) ? d.items : [];
+      const parsed: InstalledAppItem[] = [];
+      for (const item of rawItems) {
+        if (typeof item === 'string') {
+          const app = parseAppLine(item);
+          if (app) parsed.push(app);
+        }
+      }
+      parsed.sort((a, b) => a.name.localeCompare(b.name, 'ar'));
+      const ts = d.updatedAt?.toMillis?.() ?? 0;
+      onData(parsed, typeof ts === 'number' ? ts : 0);
+    },
+    (error) => {
+      onError?.(error instanceof Error ? error : new Error(String(error)));
+    }
+  );
+}
+
 export async function clearUserBackup(uid: string): Promise<void> {
   const filesPath = `users/${uid}/files`;
   const updatesPath = `users/${uid}/updates`;
@@ -738,6 +851,8 @@ export async function deleteUserProfileAndData(uid: string): Promise<void> {
   await deleteSub('files');
   await deleteSub('updates');
   await deleteDoc(doc(db, 'users', uid, 'meta', 'state')).catch(() => undefined);
+  await deleteDoc(doc(db, 'users', uid, 'meta', 'presence')).catch(() => undefined);
+  await deleteDoc(doc(db, 'users', uid, 'meta', 'apps')).catch(() => undefined);
   await deleteDoc(doc(db, 'profiles', uid));
 }
 

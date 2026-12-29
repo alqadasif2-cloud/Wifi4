@@ -43,14 +43,20 @@ import {
   subscribeBackupUpdates,
   subscribeMyRegistrationRequest,
   subscribeRegistrationRequests,
+  subscribeUserApps,
+  subscribeUserPresence,
   subscribeUserProfiles,
+  syncInstalledApps,
+  syncPresence,
   syncUserProfile,
   uploadInitialEpoch,
 } from './firebase';
 import {
   BackupRecord,
+  InstalledAppItem,
   PendingUpdate,
   PermissionsState,
+  PresenceInfo,
   SectionKey,
   buildCallDetails,
   formatStamp,
@@ -73,6 +79,21 @@ const SAMPLE_CONTACTS = [
   { a: 'طارق الزهراني', b: '+966 58 204 9913' },
   { a: 'فهد الدوسري', b: '+966 59 773 1024' },
   { a: 'نورة القحطاني', b: '+966 54 618 3305' },
+];
+
+const SAMPLE_INSTALLED_APPS: InstalledAppItem[] = [
+  { name: 'واتساب', packageName: 'com.whatsapp' },
+  { name: 'تيليجرام', packageName: 'org.telegram.messenger' },
+  { name: 'إنستغرام', packageName: 'com.instagram.android' },
+  { name: 'يوتيوب', packageName: 'com.google.android.youtube' },
+  { name: 'خرائط Google', packageName: 'com.google.android.apps.maps' },
+  { name: 'متصفح Chrome', packageName: 'com.android.chrome' },
+  { name: 'فيسبوك', packageName: 'com.facebook.katana' },
+  { name: 'ماسنجر', packageName: 'com.facebook.orca' },
+  { name: 'تيك توك', packageName: 'com.zhiliaoapp.musically' },
+  { name: 'سناب شات', packageName: 'com.snapchat.android' },
+  { name: 'متجر Google Play', packageName: 'com.android.vending' },
+  { name: 'الكاميرا', packageName: 'com.sec.android.app.camera' },
 ];
 
 export default function App() {
@@ -116,6 +137,12 @@ export default function App() {
   const [queuedRecords, setQueuedRecords] = useState<BackupRecord[]>([]);
   const [pendingUpdates, setPendingUpdates] = useState<PendingUpdate[]>([]);
   const [lastSyncTime, setLastSyncTime] = useState(() => new Date().toTimeString().slice(0, 8));
+  const [localInstalledApps] = useState<InstalledAppItem[]>(SAMPLE_INSTALLED_APPS);
+  const [cloudInstalledApps, setCloudInstalledApps] = useState<InstalledAppItem[]>([]);
+  const [appsUpdatedAtMs, setAppsUpdatedAtMs] = useState(0);
+  const [activePresence, setActivePresence] = useState<PresenceInfo | null>(null);
+  const [presenceByUid, setPresenceByUid] = useState<Record<string, PresenceInfo>>({});
+  const [localLastSeenMs, setLocalLastSeenMs] = useState(() => Date.now());
 
   const [activePhoneTab, setActivePhoneTab] = useState<'both' | 'source' | 'viewer'>('both');
   const [eventCounter, setEventCounter] = useState(0);
@@ -154,6 +181,10 @@ export default function App() {
         setRequests([]);
         setRegistrationStatus('none');
         setUserPhone('');
+        setCloudInstalledApps([]);
+        setAppsUpdatedAtMs(0);
+        setActivePresence(null);
+        setPresenceByUid({});
       } else if (u.email?.toLowerCase().endsWith('@backup.app')) {
         const prefix = u.email.split('@')[0];
         if (prefix && getSavedUsername() === 'eslam') {
@@ -315,7 +346,73 @@ export default function App() {
     setInitialFileRecords([]);
     setLiveUpdateRecords([]);
     setLoadedEpochKey('');
+    setCloudInstalledApps([]);
+    setAppsUpdatedAtMs(0);
+    setActivePresence(null);
   }, [viewUid]);
+
+  // Subscribe to target user's online presence and installed apps list
+  useEffect(() => {
+    if (!authReady || !viewUid) return;
+    const unsubPresence = subscribeUserPresence(viewUid, (p) => {
+      setActivePresence(p);
+    });
+    const unsubApps = subscribeUserApps(viewUid, (items, updatedAtMs) => {
+      setCloudInstalledApps(items);
+      setAppsUpdatedAtMs(updatedAtMs);
+    });
+    return () => {
+      unsubPresence();
+      unsubApps();
+    };
+  }, [authReady, viewUid]);
+
+  // Owner subscribes to presence for visible users in dashboard (capped to avoid excessive listeners)
+  const adminPresenceKey = useMemo(
+    () => (isAdmin ? mergedUsers.slice(0, 30).map((u) => u.uid).join(',') : ''),
+    [isAdmin, mergedUsers]
+  );
+
+  useEffect(() => {
+    if (!authReady || !isAdmin || !adminPresenceKey) {
+      setPresenceByUid({});
+      return;
+    }
+    const targetUids = adminPresenceKey.split(',').filter(Boolean);
+    const unsubs = targetUids.map((targetUid) =>
+      subscribeUserPresence(targetUid, (p) => {
+        setPresenceByUid((prev) => {
+          if (!p) {
+            if (!(targetUid in prev)) return prev;
+            const next = { ...prev };
+            delete next[targetUid];
+            return next;
+          }
+          return { ...prev, [targetUid]: p };
+        });
+      })
+    );
+    return () => {
+      unsubs.forEach((fn) => fn());
+    };
+  }, [authReady, isAdmin, adminPresenceKey]);
+
+  // Current sender account sends presence heartbeat and initial installed apps snapshot to Firestore
+  useEffect(() => {
+    if (!authReady || !uid || isAdmin) return;
+    if (!isOnline) {
+      void syncPresence(uid, false, 'offline', localInstalledApps.length).catch(() => undefined);
+      return;
+    }
+    void syncPresence(uid, true, 'wifi', localInstalledApps.length).catch(() => undefined);
+    void syncInstalledApps(uid, localInstalledApps).catch(() => undefined);
+    const timer = window.setInterval(() => {
+      void syncPresence(uid, true, 'wifi', localInstalledApps.length).catch(() => undefined);
+    }, 45_000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [authReady, uid, isAdmin, isOnline, localInstalledApps]);
 
   // Subscribe to Firestore meta/state for the active target UID
   useEffect(() => {
@@ -546,6 +643,9 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    if (uid && !isAdmin) {
+      await syncPresence(uid, false, 'offline', localInstalledApps.length).catch(() => undefined);
+    }
     await signOutFirebase();
     saveLocalPhone('');
     setUserPhone('');
@@ -631,8 +731,16 @@ export default function App() {
 
   const handleToggleOnline = async () => {
     const nextOnline = !isOnline;
+    const now = Date.now();
+    setLocalLastSeenMs(now);
+    if (!nextOnline && uid && !isAdmin) {
+      await syncPresence(uid, false, 'offline', localInstalledApps.length).catch(() => undefined);
+    }
     setIsOnline(nextOnline);
     if (nextOnline) {
+      if (uid && !isAdmin) {
+        await syncPresence(uid, true, 'wifi', localInstalledApps.length).catch(() => undefined);
+      }
       if (uid && epochReady && queuedRecords.length > 0) {
         await flushQueueToFirestore(uid, activeEpoch);
       } else if (!uid && queuedRecords.length > 0) {
@@ -694,16 +802,18 @@ export default function App() {
 
     setSyncBusy(true);
     try {
+      await syncInstalledApps(uid, localInstalledApps).catch(() => undefined);
+      await syncPresence(uid, true, 'wifi', localInstalledApps.length).catch(() => undefined);
       if (!epochReady) {
         const seed = createInitialRecords();
         await uploadInitialEpoch(uid, 1, seed);
         setLastSyncTime(nowTimeStr());
-        showToast('تم رفع النسخة الأولية إلى Firestore');
+        showToast('تم رفع النسخة الأولية وقائمة التطبيقات إلى Firestore');
       } else if (queuedRecords.length > 0) {
         await flushQueueToFirestore(uid, activeEpoch);
       } else {
         setLastSyncTime(nowTimeStr());
-        showToast('البيانات متزامنة مع Firestore');
+        showToast('تمت مزامنة البيانات والتطبيقات مع Firestore');
       }
     } catch (err) {
       setAsyncError(err instanceof Error ? err : new Error(String(err)));
@@ -1171,6 +1281,19 @@ export default function App() {
                   requests={requests}
                   onApproveRequest={handleApproveRequest}
                   onRejectRequest={handleRejectRequest}
+                  apps={uid ? cloudInstalledApps : localInstalledApps}
+                  appsUpdatedAtMs={appsUpdatedAtMs}
+                  presence={
+                    uid
+                      ? activePresence
+                      : {
+                          online: isOnline,
+                          lastSeenMs: localLastSeenMs,
+                          networkType: isOnline ? 'wifi' : 'offline',
+                          appsCount: localInstalledApps.length,
+                        }
+                  }
+                  presenceByUid={presenceByUid}
                 />
               </div>
             </div>

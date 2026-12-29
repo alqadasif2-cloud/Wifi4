@@ -80,6 +80,26 @@ service cloud.firestore {
         && data.updatedAt is timestamp && data.updatedAt == request.time;
     }
 
+    function isValidPresence(data, uid) {
+      return data.keys().hasAll(['uid', 'online', 'lastSeen', 'networkType', 'appsCount'])
+        && data.keys().hasOnly(['uid', 'online', 'lastSeen', 'networkType', 'appsCount'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid == request.auth.uid && data.uid == uid
+        && data.online is bool
+        && data.lastSeen is timestamp && data.lastSeen == request.time
+        && data.networkType is string && data.networkType.size() <= 24
+        && (data.networkType == 'wifi' || data.networkType == 'cellular' || data.networkType == 'offline' || data.networkType == 'unknown')
+        && data.appsCount is int && data.appsCount >= 0 && data.appsCount <= 2000;
+    }
+
+    function isValidAppsDoc(data, uid) {
+      return data.keys().hasAll(['uid', 'count', 'items', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'count', 'items', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid == request.auth.uid && data.uid == uid
+        && data.count is int && data.count >= 0 && data.count <= 1000
+        && data.items is list && data.items.size() <= 1000
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
     function isValidFileChunk(data, uid) {
       return data.keys().hasAll(['uid', 'epoch', 'section', 'partIndex', 'text', 'createdAt'])
         && data.keys().hasOnly(['uid', 'epoch', 'section', 'partIndex', 'text', 'createdAt'])
@@ -213,6 +233,26 @@ service cloud.firestore {
         && isValidMetaState(incoming(), uid)
         && incoming().uid == existing().uid
         && incoming().diff(existing()).affectedKeys().hasOnly(['epoch', 'parts', 'updatedAt']);
+      allow delete: if isValidId(uid) && (isOwner(uid) || isAdmin());
+    }
+
+    match /users/{uid}/meta/presence {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if false;
+      allow create: if isOwner(uid) && isValidId(uid) && isValidPresence(incoming(), uid);
+      allow update: if isOwner(uid) && isValidId(uid)
+        && isValidPresence(incoming(), uid)
+        && incoming().uid == existing().uid;
+      allow delete: if isValidId(uid) && (isOwner(uid) || isAdmin());
+    }
+
+    match /users/{uid}/meta/apps {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if false;
+      allow create: if isOwner(uid) && isValidId(uid) && isValidAppsDoc(incoming(), uid);
+      allow update: if isOwner(uid) && isValidId(uid)
+        && isValidAppsDoc(incoming(), uid)
+        && incoming().uid == existing().uid;
       allow delete: if isValidId(uid) && (isOwner(uid) || isAdmin());
     }
 

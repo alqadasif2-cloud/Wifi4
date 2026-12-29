@@ -5,11 +5,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -34,6 +36,13 @@ fun OwnerDashboard(ownerName: String, onLogout: () -> Unit) {
     var directError by remember { mutableStateOf<String?>(null) }
     var pendingDelete by remember { mutableStateOf<UserProfile?>(null) }
     var deletingUid by remember { mutableStateOf<String?>(null) }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(30_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
 
     val q = query.trim()
     val filtered = remember(Engine.users, q) {
@@ -277,6 +286,8 @@ fun OwnerDashboard(ownerName: String, onLogout: () -> Unit) {
                     items(filtered, key = { it.uid }) { user ->
                         UserDirectoryCard(
                             user = user,
+                            presence = Engine.presenceByUid[user.uid],
+                            nowMs = nowMs,
                             deleting = deletingUid == user.uid,
                             onView = { Engine.selectUser(ctx, user) },
                             onDeleteClick = { pendingDelete = user }
@@ -329,6 +340,8 @@ fun OwnerDashboard(ownerName: String, onLogout: () -> Unit) {
 @Composable
 private fun UserDirectoryCard(
     user: UserProfile,
+    presence: UserPresence?,
+    nowMs: Long,
     deleting: Boolean,
     onView: () -> Unit,
     onDeleteClick: () -> Unit
@@ -356,6 +369,45 @@ private fun UserDirectoryCard(
                     fontSize = 11.sp,
                     color = Color.Gray
                 )
+            }
+        }
+
+        if (presence != null) {
+            val online = Engine.isPresenceOnline(presence, nowMs)
+            val net = Engine.networkLabel(presence.networkType)
+            Spacer(Modifier.height(8.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFFF8FAFC), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(if (online) Color(0xFF10B981) else Color(0xFF94A3B8))
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (online) {
+                        "متصل الآن" + if (net.isNotEmpty()) " ($net)" else ""
+                    } else {
+                        "غير متصل • آخر اتصال: ${Engine.formatLastSeen(presence.lastSeenMs, nowMs)}"
+                    },
+                    modifier = Modifier.weight(1f),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (online) Color(0xFF047857) else Color(0xFF475569)
+                )
+                if (presence.appsCount > 0) {
+                    Text(
+                        "${presence.appsCount} تطبيق",
+                        fontSize = 11.sp,
+                        color = Color(0xFF64748B)
+                    )
+                }
             }
         }
 
