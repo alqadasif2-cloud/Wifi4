@@ -211,42 +211,37 @@ export function deriveUsernameAccessKey(username: string): string {
   return `u_${p1}${p2}`;
 }
 
-export async function signInWithUsernameOnly(
-  username: string
-): Promise<{ user: User; created: boolean }> {
+export async function loginWithUsernameOnly(username: string): Promise<User> {
   const email = usernameToEmail(username);
   const accessKey = deriveUsernameAccessKey(username);
   const cleanName = username.trim();
 
-  let user: User;
-  let created = false;
-
-  try {
-    const res = await signInWithEmailAndPassword(auth, email, accessKey);
-    user = res.user;
-  } catch (err) {
-    const raw = err instanceof Error ? err.message : String(err);
-    const shouldTryCreate =
-      raw.includes('user-not-found') || raw.includes('invalid-credential');
-    if (!shouldTryCreate) {
-      throw err;
-    }
-    try {
-      const createdRes = await createUserWithEmailAndPassword(auth, email, accessKey);
-      user = createdRes.user;
-      created = true;
-    } catch (createErr) {
-      const createRaw = createErr instanceof Error ? createErr.message : String(createErr);
-      if (createRaw.includes('email-already-in-use')) {
-        throw new Error('USERNAME_HAS_LEGACY_PASSWORD');
-      }
-      throw createErr;
-    }
-  }
-
+  const res = await signInWithEmailAndPassword(auth, email, accessKey);
   saveUsername(cleanName);
-  await syncUserProfile(user.uid, cleanName, '', created);
-  return { user, created };
+  await syncUserProfile(res.user.uid, cleanName, '', false);
+  return res.user;
+}
+
+export async function registerWithUsernameAndPhone(
+  username: string,
+  phoneNumber: string
+): Promise<{ user: User; profileSynced: boolean }> {
+  const email = usernameToEmail(username);
+  const accessKey = deriveUsernameAccessKey(username);
+  const cleanName = username.trim();
+  const cleanPhone = phoneNumber.trim().slice(0, 32);
+
+  const res = await createUserWithEmailAndPassword(auth, email, accessKey);
+  saveUsername(cleanName);
+  const syncRes = await syncUserProfile(res.user.uid, cleanName, cleanPhone, true);
+  return { user: res.user, profileSynced: syncRes.ok };
+}
+
+export async function signInWithUsernameOnly(
+  username: string
+): Promise<{ user: User; created: boolean }> {
+  const user = await loginWithUsernameOnly(username);
+  return { user, created: false };
 }
 
 export async function signInWithUsernamePassword(

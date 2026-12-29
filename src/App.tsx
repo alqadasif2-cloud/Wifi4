@@ -29,10 +29,11 @@ import {
   getSavedUsername,
   impersonateUserViaServer,
   loadInitialFilesForEpoch,
+  loginWithUsernameOnly,
   pushIncrementalUpdate,
+  registerWithUsernameAndPhone,
   saveUsername,
   signInWithGoogle,
-  signInWithUsernameOnly,
   signOutFirebase,
   subscribeAuth,
   subscribeBackupMeta,
@@ -478,17 +479,14 @@ export default function App() {
 
   const formatAuthError = (err: unknown): string => {
     const raw = err instanceof Error ? err.message : String(err);
-    if (raw.includes('USERNAME_HAS_LEGACY_PASSWORD')) {
-      return 'هذا الاسم مسجّل مسبقاً بكلمة مرور قديمة — اكتب اسم مستخدم جديداً أو سجّل عبر Google';
-    }
     if (raw.includes('operation-not-allowed')) {
       return 'يرجى تفعيل Email/Password في Firebase Console أولاً';
     }
     if (raw.includes('invalid-credential') || raw.includes('wrong-password') || raw.includes('user-not-found')) {
-      return 'تعذر تسجيل الدخول بهذا الاسم — جرّب اسم مستخدم جديداً';
+      return 'هذا الاسم غير مسجّل بعد — انتقل إلى «إنشاء حساب جديد» وأدخل اسم المستخدم ورقم الهاتف';
     }
     if (raw.includes('email-already-in-use')) {
-      return 'اسم المستخدم مسجّل مسبقاً بكلمة مرور قديمة — اختر اسماً جديداً';
+      return 'اسم المستخدم مسجّل مسبقاً — جرّب «تسجيل الدخول» أو اختر اسماً آخر';
     }
     if (raw.includes('too-many-requests')) {
       return 'تم تجاوز عدد المحاولات المسموح — انتظر قليلاً ثم أعد المحاولة';
@@ -532,13 +530,35 @@ export default function App() {
     setAuthBusy(true);
     setAuthError(null);
     try {
-      const { created } = await signInWithUsernameOnly(u);
+      await loginWithUsernameOnly(u);
       setUsername(u);
-      showToast(
-        created
-          ? `تم إنشاء الحساب والدخول مباشرة (${u})`
-          : `تم تسجيل الدخول (${u})`
-      );
+      showToast(`تم تسجيل الدخول (${u})`);
+    } catch (err) {
+      const localized = formatAuthError(err);
+      setAuthError(localized);
+      showToast(localized);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleUsernameRegister = async (targetUsername: string, targetPhone: string) => {
+    const u = targetUsername.trim();
+    const p = targetPhone.trim();
+    if (!u) {
+      setAuthError('أدخل اسم المستخدم');
+      return;
+    }
+    if (!p) {
+      setAuthError('أدخل رقم الهاتف');
+      return;
+    }
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      await registerWithUsernameAndPhone(u, p);
+      setUsername(u);
+      showToast(`تم إنشاء الحساب بنجاح (${u})`);
     } catch (err) {
       const localized = formatAuthError(err);
       setAuthError(localized);
@@ -889,9 +909,9 @@ export default function App() {
               <div className="mt-8 grid grid-cols-1 gap-4 border-t border-slate-100 pt-6 sm:grid-cols-3">
                 <div>
                   <p className="font-mono text-xs font-semibold text-[#2563EB] tabular-nums">01.</p>
-                  <p className="mt-1 text-xs font-bold text-slate-900">اسم المستخدم فقط</p>
+                  <p className="mt-1 text-xs font-bold text-slate-900">دخول أو إنشاء حساب</p>
                   <p className="mt-0.5 text-xs leading-relaxed text-slate-500">
-                    اكتب اسم المستخدم للدخول مباشرة دون كلمة مرور أو حقول إضافية.
+                    تسجيل الدخول بالاسم فقط، أو إنشاء حساب بالاسم ورقم الهاتف.
                   </p>
                 </div>
                 <div>
@@ -923,6 +943,7 @@ export default function App() {
                 isOnline={isOnline}
                 onClearError={() => setAuthError(null)}
                 onUsernameLogin={handleUsernameLogin}
+                onUsernameRegister={handleUsernameRegister}
                 onGoogleLogin={handleGoogleLogin}
                 onLogout={handleLogout}
                 onSyncNow={handleSyncNow}
@@ -1061,6 +1082,7 @@ export default function App() {
                   syncBusy={syncBusy}
                   onUpdateUsername={handleUpdateUsername}
                   onUsernameLogin={handleUsernameLogin}
+                  onUsernameRegister={handleUsernameRegister}
                   onDisconnectCloud={handleLogout}
                   onTogglePermission={handleTogglePermission}
                   onToggleMikrotik={() => {
@@ -1106,6 +1128,7 @@ export default function App() {
                   authBusy={authBusy}
                   authError={authError}
                   onUsernameLogin={handleUsernameLogin}
+                  onUsernameRegister={handleUsernameRegister}
                   requests={requests}
                   onApproveRequest={handleApproveRequest}
                   onRejectRequest={handleRejectRequest}

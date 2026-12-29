@@ -50,6 +50,7 @@ interface ViewerPhoneProps {
   authBusy?: boolean;
   authError?: string | null;
   onUsernameLogin?: (username: string) => Promise<void>;
+  onUsernameRegister?: (username: string, phoneNumber: string) => Promise<void>;
   requests?: RegistrationRequest[];
   onApproveRequest?: (req: RegistrationRequest) => Promise<string | null>;
   onRejectRequest?: (req: RegistrationRequest) => Promise<string | null>;
@@ -84,6 +85,7 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
   authBusy = false,
   authError = null,
   onUsernameLogin,
+  onUsernameRegister,
   requests = [],
   onApproveRequest,
   onRejectRequest,
@@ -92,7 +94,9 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
   const [directInput, setDirectInput] = useState('');
   const [directBusy, setDirectBusy] = useState(false);
   const [directErr, setDirectErr] = useState<string | null>(null);
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [loginInput, setLoginInput] = useState(username || '');
+  const [phoneInput, setPhoneInput] = useState('');
   const [loginErr, setLoginErr] = useState<string | null>(null);
   const [previewLocalFeed, setPreviewLocalFeed] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<UserProfile | null>(null);
@@ -234,7 +238,6 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
 
   const handleViewerLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!onUsernameLogin) return;
     const clean = loginInput.trim();
     if (!clean) {
       setLoginErr('أدخل اسم المستخدم');
@@ -244,6 +247,18 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
       setLoginErr('استخدم أحرف إنجليزية أو أرقام (a-z, 0-9)');
       return;
     }
+    if (authMode === 'register') {
+      if (!onUsernameRegister) return;
+      const cleanPhone = phoneInput.trim();
+      if (!cleanPhone) {
+        setLoginErr('أدخل رقم الهاتف');
+        return;
+      }
+      setLoginErr(null);
+      await onUsernameRegister(clean, cleanPhone);
+      return;
+    }
+    if (!onUsernameLogin) return;
     setLoginErr(null);
     await onUsernameLogin(clean);
   };
@@ -311,16 +326,45 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
 
           {showLoginScreen ? (
             <>
-              {/* Matching Android viewer-app Username-only LoginScreen */}
+              {/* Matching Android viewer-app Login / Create Account Screen */}
               <div className="flex flex-1 flex-col justify-center bg-white px-6">
                 <p className="font-display text-2xl font-bold text-[#0F172A]">
                   النسخ الاحتياطية
                 </p>
                 <p className="mt-2 text-xs leading-relaxed text-[#475569]">
-                  أدخل اسم المستخدم فقط للدخول بنفس الحساب المستخدم في التطبيق 1
+                  {authMode === 'login'
+                    ? 'أدخل اسم المستخدم فقط للدخول بنفس الحساب المستخدم في التطبيق 1'
+                    : 'أدخل اسم المستخدم ورقم الهاتف فقط لإنشاء حساب جديد'}
                 </p>
 
-                <form onSubmit={(e) => void handleViewerLogin(e)} className="mt-6 space-y-3.5" noValidate>
+                <div className="mt-4 grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('login');
+                      setLoginErr(null);
+                    }}
+                    className={`rounded-lg py-1.5 text-[11px] font-semibold transition ${
+                      authMode === 'login' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                    }`}
+                  >
+                    تسجيل الدخول
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('register');
+                      setLoginErr(null);
+                    }}
+                    className={`rounded-lg py-1.5 text-[11px] font-semibold transition ${
+                      authMode === 'register' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                    }`}
+                  >
+                    إنشاء حساب
+                  </button>
+                </div>
+
+                <form onSubmit={(e) => void handleViewerLogin(e)} className="mt-4 space-y-3" noValidate>
                   <div>
                     <label htmlFor="viewer-login-username" className="mb-1.5 block text-xs font-semibold text-slate-700">
                       اسم المستخدم
@@ -338,10 +382,34 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
                           if (loginErr) setLoginErr(null);
                         }}
                         placeholder="eslam_99"
-                        className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-slate-50/60 pr-9 pl-3 text-sm text-slate-900 outline-none transition focus:border-[#2563EB] focus:bg-white"
+                        className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-slate-50/60 pr-9 pl-3 text-sm text-slate-900 outline-none transition focus:border-[#2563EB] focus:bg-white"
                       />
                     </div>
                   </div>
+
+                  {authMode === 'register' && (
+                    <div>
+                      <label htmlFor="viewer-login-phone" className="mb-1.5 block text-xs font-semibold text-slate-700">
+                        رقم الهاتف
+                      </label>
+                      <div className="relative">
+                        <Phone className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                        <input
+                          id="viewer-login-phone"
+                          type="tel"
+                          dir="ltr"
+                          autoComplete="tel"
+                          value={phoneInput}
+                          onChange={(e) => {
+                            setPhoneInput(e.target.value);
+                            if (loginErr) setLoginErr(null);
+                          }}
+                          placeholder="+966 5X XXX XXXX"
+                          className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-slate-50/60 pr-9 pl-3 text-sm text-slate-900 outline-none transition focus:border-[#2563EB] focus:bg-white"
+                        />
+                      </div>
+                    </div>
+                  )}
 
                   {(loginErr || authError) && (
                     <div className="flex items-start gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-700">
@@ -353,16 +421,16 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
                   <button
                     type="submit"
                     disabled={authBusy}
-                    className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#2563EB] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:opacity-55"
+                    className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-[#2563EB] px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:opacity-55"
                   >
                     {authBusy ? (
                       <>
                         <Loader2 className="h-4 w-4 animate-spin" />
-                        <span>جارٍ الدخول...</span>
+                        <span>{authMode === 'login' ? 'جارٍ الدخول...' : 'جارٍ إنشاء الحساب...'}</span>
                       </>
                     ) : (
                       <>
-                        <span>دخول</span>
+                        <span>{authMode === 'login' ? 'تسجيل الدخول' : 'إنشاء الحساب'}</span>
                         <ArrowLeft className="h-4 w-4" />
                       </>
                     )}

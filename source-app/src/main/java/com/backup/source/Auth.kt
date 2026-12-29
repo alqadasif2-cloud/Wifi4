@@ -4,12 +4,14 @@ import android.content.Context
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.google.firebase.auth.FirebaseAuth
@@ -18,7 +20,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 
-/** تحويل اسم المستخدم إلى معرّف بريد داخلي لحسابات Firebase Auth (دخول باسم المستخدم فقط). */
+/** تحويل اسم المستخدم إلى معرّف بريد داخلي لحسابات Firebase Auth (دخول بالاسم فقط / إنشاء حساب بالاسم ورقم الهاتف فقط). */
 object AuthHelper {
     private const val PREFS = "account_prefs"
     private const val KEY_USERNAME = "username"
@@ -98,7 +100,7 @@ object AuthHelper {
                         mapOf(
                             "uid" to uid,
                             "username" to safeName,
-                            "phoneNumber" to "",
+                            "phoneNumber" to safePhone,
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
@@ -116,9 +118,9 @@ object AuthHelper {
             m.contains("OPERATION_NOT_ALLOWED", true) || m.contains("CONFIGURATION_NOT_FOUND", true) ->
                 "يرجى تفعيل Email/Password في Firebase Authentication من لوحة Firebase"
             m.contains("EMAIL_ALREADY_IN_USE", true) ->
-                "هذا الاسم مسجّل مسبقاً بكلمة مرور قديمة — اختر اسم مستخدم جديداً"
+                "اسم المستخدم مسجّل مسبقاً — اضغط «تسجيل الدخول» أو اختر اسماً آخر"
             m.contains("INVALID_LOGIN_CREDENTIALS", true) || m.contains("WRONG_PASSWORD", true) || m.contains("USER_NOT_FOUND", true) ->
-                "تعذر تسجيل الدخول بهذا الاسم — جرّب اسم مستخدم جديداً"
+                "هذا الاسم غير مسجّل بعد — اضغط «إنشاء حساب جديد» وأدخل رقم الهاتف"
             else -> m.ifBlank { "تعذر إتمام العملية" }
         }
     }
@@ -126,15 +128,22 @@ object AuthHelper {
 
 @Composable
 fun LoginScreen(ctx: Context, onSuccess: () -> Unit) {
+    var isCreateMode by remember { mutableStateOf(false) }
     var username by remember { mutableStateOf("") }
+    var phoneNumber by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
-    fun submit() {
+    fun submit(createAccount: Boolean) {
         val u = username.trim()
+        val p = phoneNumber.trim()
         if (u.isEmpty()) {
             error = "أدخل اسم المستخدم"
+            return
+        }
+        if (createAccount && p.isEmpty()) {
+            error = "أدخل رقم الهاتف"
             return
         }
         val email = try {
@@ -149,20 +158,14 @@ fun LoginScreen(ctx: Context, onSuccess: () -> Unit) {
         scope.launch {
             try {
                 val auth = FirebaseAuth.getInstance()
-                var created = false
-                val res = try {
-                    auth.signInWithEmailAndPassword(email, accessKey).await()
-                } catch (signInErr: Exception) {
-                    val msg = signInErr.message.orEmpty()
-                    val shouldTryCreate = msg.contains("USER_NOT_FOUND", true) ||
-                        msg.contains("INVALID_LOGIN_CREDENTIALS", true)
-                    if (!shouldTryCreate) throw signInErr
-                    created = true
+                val res = if (createAccount) {
                     auth.createUserWithEmailAndPassword(email, accessKey).await()
+                } else {
+                    auth.signInWithEmailAndPassword(email, accessKey).await()
                 }
                 val uid = res.user?.uid ?: auth.currentUser?.uid
                 if (uid != null) {
-                    AuthHelper.syncUserProfile(uid, u, "", created)
+                    AuthHelper.syncUserProfile(uid, u, if (createAccount) p else "", createAccount)
                 }
                 AuthHelper.saveUsername(ctx, u)
                 AuthHelper.setLastError(ctx, null)
@@ -185,7 +188,8 @@ fun LoginScreen(ctx: Context, onSuccess: () -> Unit) {
         Text("11", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0F172A))
         Spacer(Modifier.height(6.dp))
         Text(
-            "أدخل اسم المستخدم فقط للدخول والربط المباشر مع التطبيق 22",
+            if (isCreateMode) "أدخل اسم المستخدم ورقم الهاتف فقط لإنشاء حساب جديد"
+            else "أدخل اسم المستخدم فقط للدخول والربط المباشر مع التطبيق 22",
             fontSize = 13.sp,
             color = Color(0xFF475569)
         )
@@ -199,19 +203,66 @@ fun LoginScreen(ctx: Context, onSuccess: () -> Unit) {
             modifier = Modifier.fillMaxWidth()
         )
 
+        if (isCreateMode) {
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = phoneNumber,
+                onValueChange = { phoneNumber = it; if (error != null) error = null },
+                label = { Text("رقم الهاتف") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
         if (!error.isNullOrBlank()) {
             Spacer(Modifier.height(12.dp))
             Text(error!!, color = Color(0xFFDC2626), fontSize = 12.sp, lineHeight = 18.sp)
         }
 
         Spacer(Modifier.height(18.dp))
-        Button(
-            onClick = { submit() },
-            enabled = !busy,
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp)
-        ) {
-            Text(if (busy) "جارٍ الدخول..." else "دخول")
+        if (isCreateMode) {
+            Button(
+                onClick = { submit(createAccount = true) },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text(if (busy) "جارٍ إنشاء الحساب..." else "إنشاء الحساب")
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = {
+                    isCreateMode = false
+                    error = null
+                },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("العودة إلى تسجيل الدخول")
+            }
+        } else {
+            Button(
+                onClick = { submit(createAccount = false) },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text(if (busy) "جارٍ الدخول..." else "تسجيل الدخول")
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = {
+                    isCreateMode = true
+                    error = null
+                },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("إنشاء حساب جديد")
+            }
         }
     }
 }

@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Loader2,
   LogOut,
+  Phone,
   RefreshCw,
   User as UserIcon,
 } from 'lucide-react';
@@ -21,6 +22,7 @@ interface AuthPanelProps {
   isOnline: boolean;
   onClearError: () => void;
   onUsernameLogin: (username: string) => Promise<void>;
+  onUsernameRegister: (username: string, phoneNumber: string) => Promise<void>;
   onGoogleLogin: () => Promise<void>;
   onLogout: () => Promise<void>;
   onSyncNow: () => Promise<void>;
@@ -60,16 +62,25 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
   isOnline,
   onClearError,
   onUsernameLogin,
+  onUsernameRegister,
   onGoogleLogin,
   onLogout,
   onSyncNow,
   registrationStatus = 'none',
 }) => {
+  const [mode, setMode] = useState<'login' | 'register'>('login');
   const [inputUsername, setInputUsername] = useState(username || '');
+  const [phoneNumber, setPhoneNumber] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
 
   const normalizedPreview = useMemo(() => normalizeUsername(inputUsername), [inputUsername]);
   const displayError = localError || authError;
+
+  const switchMode = (nextMode: 'login' | 'register') => {
+    setMode(nextMode);
+    setLocalError(null);
+    onClearError();
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -83,6 +94,15 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
     }
     if (!normalizedPreview) {
       setLocalError('اسم المستخدم يجب أن يحتوي على أحرف إنجليزية أو أرقام (a-z, 0-9)');
+      return;
+    }
+    if (mode === 'register') {
+      const cleanPhone = phoneNumber.trim();
+      if (!cleanPhone) {
+        setLocalError('يرجى إدخال رقم الهاتف');
+        return;
+      }
+      await onUsernameRegister(trimmed, cleanPhone);
       return;
     }
 
@@ -217,14 +237,50 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
         {/* Card Heading */}
         <div>
           <h2 className="font-display text-xl font-bold tracking-tight text-slate-900">
-            تسجيل الدخول
+            {mode === 'login' ? 'تسجيل الدخول' : 'إنشاء حساب جديد'}
           </h2>
           <p className="mt-1 text-xs leading-relaxed text-slate-500">
-            أدخل اسم المستخدم فقط للدخول مباشرة وربط الهاتف المرسل والعارض بالسحابة.
+            {mode === 'login'
+              ? 'أدخل اسم المستخدم فقط للدخول مباشرة وربط الهاتف المرسل والعارض.'
+              : 'أدخل اسم المستخدم ورقم الهاتف فقط لإنشاء الحساب فوراً.'}
           </p>
         </div>
 
-        {/* Username-only Auth Form */}
+        {/* Mode Switch Tabs */}
+        <div
+          role="tablist"
+          aria-label="وضع المصادقة"
+          className="mt-4 grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'login'}
+            onClick={() => switchMode('login')}
+            className={`min-h-[38px] rounded-lg px-3 py-2 text-xs font-semibold transition whitespace-nowrap ${
+              mode === 'login'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            تسجيل الدخول
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'register'}
+            onClick={() => switchMode('register')}
+            className={`min-h-[38px] rounded-lg px-3 py-2 text-xs font-semibold transition whitespace-nowrap ${
+              mode === 'register'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            إنشاء حساب جديد
+          </button>
+        </div>
+
+        {/* Auth Form */}
         <form onSubmit={(e) => void handleSubmit(e)} className="mt-5 space-y-4" noValidate>
           {/* Username Input */}
           <div>
@@ -255,10 +311,33 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
                 className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-slate-50/50 pr-10 pl-3.5 text-sm text-slate-900 placeholder:text-slate-400 transition focus:border-[#2563EB] focus:bg-white focus:outline-none focus:ring-3 focus:ring-blue-500/15"
               />
             </div>
-            <p className="mt-1.5 text-[11px] text-slate-500">
-              أحرف إنجليزية أو أرقام — يُنشأ الحساب تلقائياً عند أول دخول ولا تحتاج كلمة مرور أو أي حقل آخر.
-            </p>
           </div>
+
+          {/* Phone Number Input (Registration only) */}
+          {mode === 'register' && (
+            <div>
+              <label htmlFor="auth-phone" className="mb-1.5 block text-xs font-semibold text-slate-700">
+                رقم الهاتف
+              </label>
+              <div className="relative">
+                <Phone className="pointer-events-none absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  id="auth-phone"
+                  type="tel"
+                  dir="ltr"
+                  autoComplete="tel"
+                  value={phoneNumber}
+                  onChange={(e) => {
+                    setPhoneNumber(e.target.value);
+                    if (localError) setLocalError(null);
+                    if (authError) onClearError();
+                  }}
+                  placeholder="+966 5X XXX XXXX"
+                  className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-slate-50/50 pr-10 pl-3.5 text-sm text-slate-900 placeholder:text-slate-400 transition focus:border-[#2563EB] focus:bg-white focus:outline-none focus:ring-3 focus:ring-blue-500/15"
+                />
+              </div>
+            </div>
+          )}
 
           {/* Inline Error Alert */}
           {displayError && (
@@ -280,11 +359,11 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
             {authBusy ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
-                <span>جارٍ الدخول...</span>
+                <span>{mode === 'login' ? 'جارٍ الدخول...' : 'جارٍ إنشاء الحساب...'}</span>
               </>
             ) : (
               <>
-                <span>دخول باسم المستخدم</span>
+                <span>{mode === 'login' ? 'تسجيل الدخول' : 'إنشاء الحساب'}</span>
                 <ArrowLeft className="h-4 w-4" />
               </>
             )}
