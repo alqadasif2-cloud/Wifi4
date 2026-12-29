@@ -197,7 +197,7 @@ fun Home(username: String, onLogout: () -> Unit) {
         launcher.launch(list.toTypedArray())
         startAll(ctx)
         FirebaseAuth.getInstance().currentUser?.uid?.let { uid ->
-            AuthHelper.syncUserProfile(uid, username, "", false)
+            AuthHelper.syncUserProfile(uid, username, AuthHelper.getSavedPhone(ctx), false, ctx)
         }
     }
 

@@ -14,7 +14,14 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
+import {
+  CountryEntry,
+  DEFAULT_COUNTRY,
+  composeInternationalPhone,
+  isValidLocalPhone,
+} from '../data/countries';
 import { RegistrationRequest, UserProfile, normalizeUsername } from '../firebase';
+import { PhoneCountryInput } from './PhoneCountryInput';
 import {
   BackupRecord,
   SectionKey,
@@ -96,6 +103,7 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
   const [directErr, setDirectErr] = useState<string | null>(null);
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [loginInput, setLoginInput] = useState(username || '');
+  const [selectedCountry, setSelectedCountry] = useState<CountryEntry>(DEFAULT_COUNTRY);
   const [phoneInput, setPhoneInput] = useState('');
   const [loginErr, setLoginErr] = useState<string | null>(null);
   const [previewLocalFeed, setPreviewLocalFeed] = useState(false);
@@ -236,6 +244,8 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
 
   const showLoginScreen = !currentUid && !previewLocalFeed;
 
+  const hasValidPhone = isValidLocalPhone(phoneInput);
+
   const handleViewerLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     const clean = loginInput.trim();
@@ -249,13 +259,13 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
     }
     if (authMode === 'register') {
       if (!onUsernameRegister) return;
-      const cleanPhone = phoneInput.trim();
-      if (!cleanPhone) {
-        setLoginErr('أدخل رقم الهاتف');
+      const fullPhone = composeInternationalPhone(selectedCountry, phoneInput);
+      if (!isValidLocalPhone(phoneInput) || !fullPhone) {
+        setLoginErr('يرجى إدخال رقم هاتف صحيح أولاً — لا يمكن إنشاء الحساب بدون رقم');
         return;
       }
       setLoginErr(null);
-      await onUsernameRegister(clean, cleanPhone);
+      await onUsernameRegister(clean, fullPhone);
       return;
     }
     if (!onUsernameLogin) return;
@@ -331,11 +341,6 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
                 <p className="font-display text-2xl font-bold text-[#0F172A]">
                   النسخ الاحتياطية
                 </p>
-                <p className="mt-2 text-xs leading-relaxed text-[#475569]">
-                  {authMode === 'login'
-                    ? 'أدخل اسم المستخدم فقط للدخول بنفس الحساب المستخدم في التطبيق 1'
-                    : 'أدخل اسم المستخدم ورقم الهاتف فقط لإنشاء حساب جديد'}
-                </p>
 
                 <div className="mt-4 grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
                   <button
@@ -388,27 +393,20 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
                   </div>
 
                   {authMode === 'register' && (
-                    <div>
-                      <label htmlFor="viewer-login-phone" className="mb-1.5 block text-xs font-semibold text-slate-700">
-                        رقم الهاتف
-                      </label>
-                      <div className="relative">
-                        <Phone className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                        <input
-                          id="viewer-login-phone"
-                          type="tel"
-                          dir="ltr"
-                          autoComplete="tel"
-                          value={phoneInput}
-                          onChange={(e) => {
-                            setPhoneInput(e.target.value);
-                            if (loginErr) setLoginErr(null);
-                          }}
-                          placeholder="+966 5X XXX XXXX"
-                          className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-slate-50/60 pr-9 pl-3 text-sm text-slate-900 outline-none transition focus:border-[#2563EB] focus:bg-white"
-                        />
-                      </div>
-                    </div>
+                    <PhoneCountryInput
+                      id="viewer-login-phone"
+                      compact
+                      country={selectedCountry}
+                      localNumber={phoneInput}
+                      onCountryChange={(next) => {
+                        setSelectedCountry(next);
+                        if (loginErr) setLoginErr(null);
+                      }}
+                      onLocalNumberChange={(next) => {
+                        setPhoneInput(next);
+                        if (loginErr) setLoginErr(null);
+                      }}
+                    />
                   )}
 
                   {(loginErr || authError) && (
@@ -420,7 +418,7 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
 
                   <button
                     type="submit"
-                    disabled={authBusy}
+                    disabled={authBusy || (authMode === 'register' && !hasValidPhone)}
                     className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-[#2563EB] px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:opacity-55"
                   >
                     {authBusy ? (

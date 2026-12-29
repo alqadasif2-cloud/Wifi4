@@ -151,41 +151,87 @@ export function usernameToEmail(username: string): string {
   return `${clean}@backup.app`;
 }
 
+const PHONE_STORAGE_KEY = 'backup_single_phone';
+
+export function getSavedPhone(): string {
+  try {
+    return window.localStorage.getItem(PHONE_STORAGE_KEY)?.trim() || '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveLocalPhone(phoneNumber: string): string {
+  const clean = phoneNumber.trim().slice(0, 32);
+  try {
+    if (clean) {
+      window.localStorage.setItem(PHONE_STORAGE_KEY, clean);
+    } else {
+      window.localStorage.removeItem(PHONE_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return clean;
+}
+
+export async function fetchMyProfilePhone(uid: string): Promise<string> {
+  try {
+    const snap = await getDoc(doc(db, 'profiles', uid));
+    if (!snap.exists()) return '';
+    const raw = snap.data().phoneNumber;
+    return typeof raw === 'string' ? raw.trim().slice(0, 32) : '';
+  } catch {
+    return '';
+  }
+}
+
 export async function syncUserProfile(
   uid: string,
   username: string,
   phoneNumber = '',
-  isCreate = false
-): Promise<{ ok: boolean; error: string | null }> {
+  _isCreate = false
+): Promise<{ ok: boolean; error: string | null; phoneNumber: string }> {
   const safeName = (username.trim() || 'user').slice(0, 64);
-  const safePhone = phoneNumber.trim().slice(0, 32);
+  const incomingPhone = phoneNumber.trim().slice(0, 32);
   const ref = doc(db, 'profiles', uid);
   try {
-    if (isCreate) {
-      await setDoc(ref, {
-        uid,
-        username: safeName,
-        phoneNumber: safePhone,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      return { ok: true, error: null };
-    }
     const snap = await getDoc(ref);
     if (!snap.exists()) {
+      const createdPhone = incomingPhone || getSavedPhone().slice(0, 32);
       await setDoc(ref, {
         uid,
         username: safeName,
-        phoneNumber: safePhone,
+        phoneNumber: createdPhone,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      if (createdPhone) saveLocalPhone(createdPhone);
+      return { ok: true, error: null, phoneNumber: createdPhone };
     }
-    return { ok: true, error: null };
+
+    const data = snap.data();
+    const existingPhone =
+      typeof data.phoneNumber === 'string' ? data.phoneNumber.trim().slice(0, 32) : '';
+    const existingName =
+      typeof data.username === 'string' ? data.username.trim().slice(0, 64) : safeName;
+    const nextPhone = existingPhone || incomingPhone;
+    const nextName = safeName !== 'user' ? safeName : existingName || safeName;
+
+    if (nextPhone !== existingPhone || nextName !== existingName) {
+      await updateDoc(ref, {
+        username: nextName,
+        phoneNumber: nextPhone,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    if (nextPhone) saveLocalPhone(nextPhone);
+    return { ok: true, error: null, phoneNumber: nextPhone };
   } catch (err) {
     return {
       ok: false,
       error: err instanceof Error ? err.message : String(err),
+      phoneNumber: incomingPhone,
     };
   }
 }
@@ -211,36 +257,56 @@ export function deriveUsernameAccessKey(username: string): string {
   return `u_${p1}${p2}`;
 }
 
-export async function loginWithUsernameOnly(username: string): Promise<User> {
+export async function loginWithUsernameOnly(
+  username: string
+): Promise<{ user: User; phoneNumber: string }> {
   const email = usernameToEmail(username);
   const accessKey = deriveUsernameAccessKey(username);
   const cleanName = username.trim();
 
+  // Clear stale cached phone from a previous account before signing in
+  saveLocalPhone('');
   const res = await signInWithEmailAndPassword(auth, email, accessKey);
   saveUsername(cleanName);
-  await syncUserProfile(res.user.uid, cleanName, '', false);
-  return res.user;
+  const syncRes = await syncUserProfile(res.user.uid, cleanName, '', false);
+  return { user: res.user, phoneNumber: syncRes.phoneNumber };
 }
 
 export async function registerWithUsernameAndPhone(
   username: string,
   phoneNumber: string
-): Promise<{ user: User; profileSynced: boolean }> {
+): Promise<{ user: User; profileSynced: boolean; syncError: string | null; phoneNumber: string }> {
   const email = usernameToEmail(username);
   const accessKey = deriveUsernameAccessKey(username);
   const cleanName = username.trim();
   const cleanPhone = phoneNumber.trim().slice(0, 32);
+  if (!cleanPhone || !/[0-9٠-٩]/.test(cleanPhone)) {
+    throw new Error('يرجى إدخال رقم الهاتف أولاً لإنشاء الحساب');
+  }
 
-  const res = await createUserWithEmailAndPassword(auth, email, accessKey);
+  // Store phone locally BEFORE creating Auth user so onAuthStateChanged never writes an empty phone
+  saveLocalPhone(cleanPhone);
   saveUsername(cleanName);
+  let res;
+  try {
+    res = await createUserWithEmailAndPassword(auth, email, accessKey);
+  } catch (err) {
+    saveLocalPhone('');
+    throw err;
+  }
   const syncRes = await syncUserProfile(res.user.uid, cleanName, cleanPhone, true);
-  return { user: res.user, profileSynced: syncRes.ok };
+  return {
+    user: res.user,
+    profileSynced: syncRes.ok,
+    syncError: syncRes.error,
+    phoneNumber: syncRes.phoneNumber || cleanPhone,
+  };
 }
 
 export async function signInWithUsernameOnly(
   username: string
 ): Promise<{ user: User; created: boolean }> {
-  const user = await loginWithUsernameOnly(username);
+  const { user } = await loginWithUsernameOnly(username);
   return { user, created: false };
 }
 
@@ -263,6 +329,8 @@ export async function signInWithUsernamePassword(
 }
 
 export async function signInWithGoogle(): Promise<User> {
+  // Clear stale cached phone from a previous local user before signing in with Google
+  saveLocalPhone('');
   const result = await signInWithPopup(auth, googleProvider);
   const u = result.user;
   const fallbackName = u.displayName || u.email?.split('@')[0] || u.uid.slice(0, 12);
@@ -739,6 +807,7 @@ export async function impersonateUserViaServer(
         code: payload.code || null,
       };
     }
+    saveLocalPhone('');
     await signInWithCustomToken(auth, payload.customToken);
     if (payload.username) saveUsername(payload.username);
     return { ok: true, username: payload.username || null, error: null, code: null };

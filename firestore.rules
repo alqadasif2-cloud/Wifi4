@@ -182,6 +182,7 @@ service cloud.firestore {
         && isValidProfile(incoming(), uid)
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
+        && (isAdmin() || existing().phoneNumber == '' || incoming().phoneNumber == existing().phoneNumber)
         && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'phoneNumber', 'updatedAt']);
       allow delete: if isValidId(uid) && (isOwner(uid) || isAdmin());
     }

@@ -25,13 +25,16 @@ import {
   decideRegistrationRequest,
   deleteUserProfileAndData,
   fetchAllAuthUsersViaServer,
+  fetchMyProfilePhone,
   findUserProfileByUsernameOrUid,
+  getSavedPhone,
   getSavedUsername,
   impersonateUserViaServer,
   loadInitialFilesForEpoch,
   loginWithUsernameOnly,
   pushIncrementalUpdate,
   registerWithUsernameAndPhone,
+  saveLocalPhone,
   saveUsername,
   signInWithGoogle,
   signOutFirebase,
@@ -78,6 +81,7 @@ export default function App() {
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [username, setUsername] = useState<string>(() => getSavedUsername());
+  const [userPhone, setUserPhone] = useState<string>(() => getSavedPhone());
 
   const [metaState, setMetaState] = useState<MetaStateDoc | null>(null);
   const [initialFileRecords, setInitialFileRecords] = useState<BackupRecord[]>([]);
@@ -149,6 +153,7 @@ export default function App() {
         setUsersError(null);
         setRequests([]);
         setRegistrationStatus('none');
+        setUserPhone('');
       } else if (u.email?.toLowerCase().endsWith('@backup.app')) {
         const prefix = u.email.split('@')[0];
         if (prefix && getSavedUsername() === 'eslam') {
@@ -181,21 +186,46 @@ export default function App() {
     };
   }, [authReady, user]);
 
+  // Always hydrate current user's cloud-saved phone number (including admin accounts)
+  useEffect(() => {
+    if (!authReady || !user) return;
+    let cancelled = false;
+    void fetchMyProfilePhone(user.uid).then((remotePhone) => {
+      if (cancelled) return;
+      if (remotePhone) {
+        setUserPhone(remotePhone);
+        saveLocalPhone(remotePhone);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user]);
+
   // Listen to current user's registration approval status (skipped for owner)
   useEffect(() => {
     if (!authReady || !user || isAdmin) {
       setRegistrationStatus('none');
       return;
     }
-    return subscribeMyRegistrationRequest(user.uid, (status) => {
+    let cancelled = false;
+    const unsub = subscribeMyRegistrationRequest(user.uid, (status) => {
       setRegistrationStatus(status);
       if (status === 'none' || status === 'approved') {
         const fallbackName = user.email?.toLowerCase().endsWith('@backup.app')
           ? user.email.split('@')[0]
           : user.displayName || user.email?.split('@')[0] || user.uid.slice(0, 12);
-        void syncUserProfile(user.uid, fallbackName, '', false);
+        void syncUserProfile(user.uid, fallbackName, getSavedPhone(), false).then((res) => {
+          if (!cancelled && res.phoneNumber) {
+            setUserPhone(res.phoneNumber);
+          }
+        });
       }
     });
+    return () => {
+      cancelled = true;
+      unsub();
+    };
   }, [authReady, user, isAdmin]);
 
   // Owner listens to pending account registration requests
@@ -517,6 +547,8 @@ export default function App() {
 
   const handleLogout = async () => {
     await signOutFirebase();
+    saveLocalPhone('');
+    setUserPhone('');
     setAuthError(null);
     showToast(`تم تسجيل الخروج من السحابة — التطبيق مستمر محلياً باسم ${username}`);
   };
@@ -530,8 +562,9 @@ export default function App() {
     setAuthBusy(true);
     setAuthError(null);
     try {
-      await loginWithUsernameOnly(u);
+      const { phoneNumber } = await loginWithUsernameOnly(u);
       setUsername(u);
+      setUserPhone(phoneNumber);
       showToast(`تم تسجيل الدخول (${u})`);
     } catch (err) {
       const localized = formatAuthError(err);
@@ -549,16 +582,21 @@ export default function App() {
       setAuthError('أدخل اسم المستخدم');
       return;
     }
-    if (!p) {
-      setAuthError('أدخل رقم الهاتف');
+    if (!p || !/[0-9٠-٩]/.test(p)) {
+      setAuthError('يرجى إدخال رقم الهاتف أولاً — لا يمكن إنشاء الحساب بدون رقم');
       return;
     }
     setAuthBusy(true);
     setAuthError(null);
     try {
-      await registerWithUsernameAndPhone(u, p);
+      const res = await registerWithUsernameAndPhone(u, p);
       setUsername(u);
-      showToast(`تم إنشاء الحساب بنجاح (${u})`);
+      setUserPhone(res.phoneNumber);
+      if (res.profileSynced) {
+        showToast(`تم إنشاء الحساب وحفظ رقم الهاتف في السحابة (${u})`);
+      } else {
+        showToast(`تم إنشاء الحساب لكن تعذر حفظ رقم الهاتف في السحابة: ${res.syncError || 'تحقق من قواعد Firestore'}`);
+      }
     } catch (err) {
       const localized = formatAuthError(err);
       setAuthError(localized);
@@ -936,6 +974,7 @@ export default function App() {
               <AuthPanel
                 user={user}
                 username={username}
+                savedPhone={userPhone}
                 authBusy={authBusy}
                 authError={authError}
                 epochReady={epochReady}
