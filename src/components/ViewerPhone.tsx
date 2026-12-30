@@ -3,6 +3,9 @@ import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
+  CheckCheck,
+  ChevronDown,
+  ChevronUp,
   Download,
   LayoutGrid,
   Loader2,
@@ -14,6 +17,7 @@ import {
   User,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import {
   CountryEntry,
@@ -76,6 +80,99 @@ interface ViewerPhoneProps {
 
 type ViewerTabKey = SectionKey | 'apps';
 
+interface SmsThread {
+  key: string;
+  title: string;
+  phoneNumber: string;
+  isSavedContact: boolean;
+  messages: BackupRecord[]; // sorted ascending (oldest -> newest)
+  lastMessage: BackupRecord;
+  avatarColor: string;
+}
+
+const THREAD_COLORS = [
+  '#2563EB',
+  '#7C3AED',
+  '#059669',
+  '#0284C7',
+  '#D97706',
+  '#4F46E5',
+  '#0D9488',
+];
+
+function threadColorFor(key: string): string {
+  let h = 0;
+  for (let i = 0; i < key.length; i++) {
+    h = (h * 31 + key.charCodeAt(i)) >>> 0;
+  }
+  return THREAD_COLORS[h % THREAD_COLORS.length];
+}
+
+function threadKeyForAddress(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return 'txt:unknown';
+  const digits = trimmed.replace(/\D/g, '');
+  if (digits.length >= 9) return `num:${digits.slice(-9)}`;
+  if (digits.length >= 7) return `num:${digits.slice(-7)}`;
+  if (digits.length > 0) return `num:${digits}`;
+  return `txt:${trimmed.toLowerCase()}`;
+}
+
+function shortDateOrTime(date: string): string {
+  if (!date) return '';
+  if (date.length >= 16) {
+    const key = date.slice(0, 10);
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    const yestDate = new Date(now.getTime() - 86_400_000);
+    const yest = `${yestDate.getFullYear()}-${pad(yestDate.getMonth() + 1)}-${pad(yestDate.getDate())}`;
+    if (key === today) return date.slice(11, 16);
+    if (key === yest) return 'أمس';
+    return key;
+  }
+  return date;
+}
+
+function shortClock(date: string): string {
+  if (date.length >= 16) return date.slice(11, 16);
+  return '';
+}
+
+function isOutgoingSms(kind: string): boolean {
+  const k = kind.trim();
+  return k === 'مرسلة' || k === 'صادرة';
+}
+
+function renderHighlightedText(
+  text: string,
+  query: string,
+  isActiveMatch: boolean
+): React.ReactNode {
+  const q = query.trim();
+  if (!q) return text;
+  const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const regex = new RegExp(`(${escaped})`, 'gi');
+  const parts = text.split(regex);
+  if (parts.length === 1) return text;
+  return parts.map((part, i) =>
+    i % 2 === 1 ? (
+      <mark
+        key={i}
+        className={`rounded px-0.5 ${
+          isActiveMatch
+            ? 'bg-amber-300 text-slate-950 font-semibold'
+            : 'bg-amber-200/90 text-slate-900'
+        }`}
+      >
+        {part}
+      </mark>
+    ) : (
+      <React.Fragment key={i}>{part}</React.Fragment>
+    )
+  );
+}
+
 const TABS: Array<{ key: ViewerTabKey; title: string; icon: React.ReactNode }> = [
   { key: 'calls', title: 'السجلات', icon: <Phone className="h-4 w-4" /> },
   { key: 'sms', title: 'الرسائل', icon: <Mail className="h-4 w-4" /> },
@@ -137,12 +234,23 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
     apps: '',
   });
   const [expandedCalls, setExpandedCalls] = useState<Record<string, boolean>>({});
+  const [selectedThreadKey, setSelectedThreadKey] = useState<string | null>(null);
+  const [chatQuery, setChatQuery] = useState('');
+  const [chatMatchIdx, setChatMatchIdx] = useState(0);
+  const chatBottomRef = React.useRef<HTMLDivElement | null>(null);
+  const chatMsgRefs = React.useRef<Record<string, HTMLDivElement | null>>({});
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   React.useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
     return () => window.clearInterval(id);
   }, []);
+
+  React.useEffect(() => {
+    setSelectedThreadKey(null);
+    setChatQuery('');
+    setChatMatchIdx(0);
+  }, [selectedUser?.uid, currentUid]);
 
   const activeTabDef = TABS.find((t) => t.key === tab) || TABS[0];
   const query = queryByTab[tab];
@@ -197,20 +305,117 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
     );
   }, [apps, queryByTab.apps]);
 
+  const smsThreads = useMemo<SmsThread[]>(() => {
+    const buckets = new Map<string, BackupRecord[]>();
+    for (const r of records) {
+      if (r.section !== 'sms') continue;
+      const key = threadKeyForAddress(r.a || r.c);
+      const list = buckets.get(key);
+      if (list) list.push(r);
+      else buckets.set(key, [r]);
+    }
+    const threads: SmsThread[] = [];
+    for (const [key, list] of buckets.entries()) {
+      const sorted = [...list].sort((x, y) => x.date.localeCompare(y.date));
+      let bestName = '';
+      let bestNumber = '';
+      for (const m of sorted) {
+        const resolved = resolveSmsContactName(m);
+        if (resolved && !bestName) bestName = resolved;
+        const addr = m.a.trim();
+        if (addr && (!bestNumber || (addr.startsWith('+') && !bestNumber.startsWith('+')))) {
+          bestNumber = addr;
+        }
+      }
+      const title = bestName || bestNumber || 'رقم غير معروف';
+      threads.push({
+        key,
+        title,
+        phoneNumber: bestNumber,
+        isSavedContact: Boolean(bestName && bestName !== bestNumber),
+        messages: sorted,
+        lastMessage: sorted[sorted.length - 1],
+        avatarColor: threadColorFor(key),
+      });
+    }
+    threads.sort((a, b) => b.lastMessage.date.localeCompare(a.lastMessage.date));
+    return threads;
+  }, [records, contactNameMap]);
+
+  const filteredSmsThreads = useMemo(() => {
+    const q = queryByTab.sms.trim().toLowerCase();
+    if (!q) return smsThreads.map((t) => ({ thread: t, matchCount: 0, snippet: t.lastMessage.b }));
+    const out: Array<{ thread: SmsThread; matchCount: number; snippet: string }> = [];
+    for (const t of smsThreads) {
+      const headerHit =
+        t.title.toLowerCase().includes(q) || t.phoneNumber.toLowerCase().includes(q);
+      const matchingMsgs = t.messages.filter((m) => m.b.toLowerCase().includes(q));
+      if (headerHit || matchingMsgs.length > 0) {
+        const snippet =
+          matchingMsgs.length > 0
+            ? matchingMsgs[matchingMsgs.length - 1].b
+            : t.lastMessage.b;
+        out.push({ thread: t, matchCount: matchingMsgs.length, snippet });
+      }
+    }
+    return out;
+  }, [smsThreads, queryByTab.sms]);
+
+  const activeThread = useMemo(
+    () => (selectedThreadKey ? smsThreads.find((t) => t.key === selectedThreadKey) || null : null),
+    [smsThreads, selectedThreadKey]
+  );
+
+  const chatMatches = useMemo(() => {
+    if (!activeThread) return [];
+    const q = chatQuery.trim().toLowerCase();
+    if (!q) return [];
+    return activeThread.messages
+      .filter((m) => m.b.toLowerCase().includes(q) || m.date.toLowerCase().includes(q))
+      .map((m) => m.id);
+  }, [activeThread, chatQuery]);
+
+  React.useEffect(() => {
+    if (chatMatches.length === 0) {
+      setChatMatchIdx(0);
+    } else if (chatMatchIdx >= chatMatches.length) {
+      setChatMatchIdx(chatMatches.length - 1);
+    }
+  }, [chatMatches.length, chatMatchIdx]);
+
+  // Auto-scroll to bottom when opening a thread
+  React.useEffect(() => {
+    if (tab === 'sms' && activeThread && !chatQuery.trim()) {
+      const id = window.requestAnimationFrame(() => {
+        chatBottomRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
+      });
+      return () => window.cancelAnimationFrame(id);
+    }
+  }, [tab, selectedThreadKey, activeThread?.messages.length]);
+
+  // Scroll to active search match inside the conversation
+  React.useEffect(() => {
+    if (chatMatches.length === 0) return;
+    const targetId = chatMatches[chatMatchIdx] || chatMatches[0];
+    const el = chatMsgRefs.current[targetId];
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [chatMatches, chatMatchIdx]);
+
   const filteredRecords = useMemo(() => {
-    if (tab === 'apps') return [];
+    if (tab === 'apps' || tab === 'sms') return [];
     const ordered = parseRecordsForUi(records, tab);
     const q = query.trim().toLowerCase();
     if (!q) return ordered;
     return ordered.filter((r) => {
-      const extraName = tab === 'sms' ? resolveSmsContactName(r) : '';
-      const searchStr = `${r.kind} ${r.a} ${r.b} ${r.c} ${extraName} ${r.d || ''} ${r.date}`.toLowerCase();
+      const searchStr = `${r.kind} ${r.a} ${r.b} ${r.c} ${r.d || ''} ${r.date}`.toLowerCase();
       return searchStr.includes(q);
     });
-  }, [records, tab, query, contactNameMap]);
+  }, [records, tab, query]);
 
   const groupedRows = useMemo(() => {
-    if (tab === 'apps') return [];
+    if (tab === 'apps' || tab === 'sms') return [];
     const out: Array<{ type: 'head'; key: string; label: string } | { type: 'entry'; record: BackupRecord }> = [];
     let last = '';
     for (const r of filteredRecords) {
@@ -846,6 +1051,182 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
             </div>
           )}
 
+          {tab === 'sms' && activeThread ? (
+            /* SMS Conversation Chat View */
+            <div className="flex min-h-0 flex-1 flex-col bg-[#ECEFF4]">
+              {/* Chat Header */}
+              <div className="flex shrink-0 items-center gap-2 border-b border-slate-200 bg-white px-2.5 py-2 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedThreadKey(null);
+                    setChatQuery('');
+                    setChatMatchIdx(0);
+                  }}
+                  aria-label="رجوع إلى المحادثات"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
+                >
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+                <div
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white"
+                  style={{ backgroundColor: activeThread.avatarColor }}
+                >
+                  {activeThread.title.slice(0, 1).toUpperCase() || '#'}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-bold text-slate-900 leading-tight" dir="auto">
+                    {activeThread.title}
+                  </p>
+                  {activeThread.isSavedContact && activeThread.phoneNumber ? (
+                    <p className="truncate font-mono text-[10px] text-slate-500" dir="ltr">
+                      {activeThread.phoneNumber}
+                    </p>
+                  ) : (
+                    <p className="text-[10px] text-slate-500 tabular-nums">
+                      {activeThread.messages.length} رسالة
+                    </p>
+                  )}
+                </div>
+                <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600 tabular-nums">
+                  {activeThread.messages.length}
+                </span>
+              </div>
+
+              {/* In-Conversation Search Bar */}
+              <div className="shrink-0 border-b border-slate-200 bg-white/95 px-3 py-2">
+                <div className="flex items-center gap-1.5">
+                  <div className="relative flex-1">
+                    <Search className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={chatQuery}
+                      onChange={(e) => {
+                        setChatQuery(e.target.value);
+                        setChatMatchIdx(0);
+                      }}
+                      placeholder="بحث داخل هذه المحادثة..."
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pr-8 pl-7 text-xs text-slate-900 outline-none focus:border-[#2563EB] focus:bg-white"
+                    />
+                    {chatQuery && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setChatQuery('');
+                          setChatMatchIdx(0);
+                        }}
+                        aria-label="مسح البحث"
+                        className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  {chatQuery.trim() && (
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      <span className="px-1 text-[10px] font-semibold text-slate-600 tabular-nums">
+                        {chatMatches.length > 0 ? `${chatMatchIdx + 1}/${chatMatches.length}` : '0'}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={chatMatches.length === 0}
+                        onClick={() =>
+                          setChatMatchIdx((i) =>
+                            i <= 0 ? chatMatches.length - 1 : i - 1
+                          )
+                        }
+                        aria-label="النتيجة السابقة"
+                        className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+                      >
+                        <ChevronUp className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={chatMatches.length === 0}
+                        onClick={() =>
+                          setChatMatchIdx((i) => (i + 1) % chatMatches.length)
+                        }
+                        aria-label="النتيجة التالية"
+                        className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+                      >
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+                {chatQuery.trim() && chatMatches.length === 0 && (
+                  <p className="mt-1 px-1 text-[10px] text-amber-700">
+                    لا توجد رسالة مطابقة داخل هذه المحادثة
+                  </p>
+                )}
+              </div>
+
+              {/* Messages Stream */}
+              <div className="phone-scroll flex-1 overflow-y-auto px-3 py-3">
+                <div className="flex flex-col gap-2">
+                  {activeThread.messages.map((m, idx) => {
+                    const dayKey = m.date.slice(0, 10);
+                    const prevDay = idx > 0 ? activeThread.messages[idx - 1].date.slice(0, 10) : '';
+                    const showDayHeader = Boolean(dayKey && dayKey !== prevDay);
+                    const outgoing = isOutgoingSms(m.kind);
+                    const matchPos = chatMatches.indexOf(m.id);
+                    const isMatched = matchPos !== -1;
+                    const isActiveMatch = isMatched && matchPos === chatMatchIdx;
+
+                    return (
+                      <React.Fragment key={m.id}>
+                        {showDayHeader && (
+                          <div className="my-1 flex justify-center">
+                            <span className="rounded-full bg-white/90 px-2.5 py-0.5 text-[10px] font-medium text-slate-600 shadow-[0_1px_2px_rgba(15,23,42,0.06)]">
+                              {dayLabel(dayKey)}
+                            </span>
+                          </div>
+                        )}
+                        <div
+                          ref={(el) => {
+                            chatMsgRefs.current[m.id] = el;
+                          }}
+                          className={`flex w-full ${outgoing ? 'justify-start' : 'justify-end'}`}
+                        >
+                          <div
+                            className={`max-w-[84%] rounded-2xl px-3 py-2 shadow-[0_1px_2px_rgba(15,23,42,0.08)] transition ${
+                              outgoing
+                                ? 'rounded-tr-sm bg-[#2563EB] text-white'
+                                : 'rounded-tl-sm bg-white text-slate-900'
+                            } ${
+                              isActiveMatch
+                                ? 'ring-2 ring-amber-400 ring-offset-1'
+                                : isMatched
+                                  ? 'ring-1 ring-amber-300'
+                                  : ''
+                            }`}
+                          >
+                            <p
+                              className="whitespace-pre-wrap break-words text-[13px] leading-relaxed"
+                              dir="auto"
+                            >
+                              {renderHighlightedText(m.b, chatQuery, isActiveMatch)}
+                            </p>
+                            <div
+                              className={`mt-1 flex items-center justify-end gap-1 text-[10px] tabular-nums ${
+                                outgoing ? 'text-blue-100' : 'text-slate-400'
+                              }`}
+                              dir="ltr"
+                            >
+                              <span>{shortClock(m.date) || timeOf(m.date)}</span>
+                              {outgoing && <CheckCheck className="h-3 w-3 opacity-90" />}
+                            </div>
+                          </div>
+                        </div>
+                      </React.Fragment>
+                    );
+                  })}
+                  <div ref={chatBottomRef} />
+                </div>
+              </div>
+            </div>
+          ) : (
+          <>
           {/* Search Bar + Count / Save TXT */}
           <div className="shrink-0 px-3 pt-2.5">
             <div className="relative">
@@ -854,13 +1235,29 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
                 type="text"
                 value={query}
                 onChange={(e) => setQueryByTab((prev) => ({ ...prev, [tab]: e.target.value }))}
-                placeholder={`بحث في ${activeTabDef.title}`}
-                className="w-full rounded-[14px] border border-slate-300 bg-white py-2 pr-9 pl-3 text-xs text-slate-900 outline-none focus:border-[#2563EB]"
+                placeholder={
+                  tab === 'sms' ? 'بحث في المحادثات والرسائل' : `بحث في ${activeTabDef.title}`
+                }
+                className="w-full rounded-[14px] border border-slate-300 bg-white py-2 pr-9 pl-8 text-xs text-slate-900 outline-none focus:border-[#2563EB]"
               />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQueryByTab((prev) => ({ ...prev, [tab]: '' }))}
+                  aria-label="مسح البحث"
+                  className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
             <div className="mt-1.5 flex items-center justify-between px-1">
               <span className="text-xs text-slate-500 tabular-nums">
-                {tab === 'apps' ? `${filteredApps.length} تطبيق` : `${filteredRecords.length} عنصر`}
+                {tab === 'apps'
+                  ? `${filteredApps.length} تطبيق`
+                  : tab === 'sms'
+                    ? `${filteredSmsThreads.length} محادثة`
+                    : `${filteredRecords.length} عنصر`}
                 {tab === 'apps' && appsUpdatedAtMs > 0
                   ? ` • ${formatLastSeenArabic(appsUpdatedAtMs, nowMs)}`
                   : ''}
@@ -922,6 +1319,69 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
                   اضغط "رفع النسخة الأولية الآن" في التطبيق الأول لبدء المزامنة عبر Firestore.
                 </p>
               </div>
+            ) : tab === 'sms' ? (
+              filteredSmsThreads.length === 0 ? (
+                <div className="flex h-full items-center justify-center px-6 text-center">
+                  <p className="text-xs text-slate-500">
+                    {smsThreads.length === 0 ? 'لا توجد رسائل بعد' : 'لا توجد محادثات مطابقة للبحث'}
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-1.5 pb-2">
+                  {filteredSmsThreads.map(({ thread, matchCount, snippet }) => {
+                    const lastIsOut = isOutgoingSms(thread.lastMessage.kind);
+                    const listQuery = queryByTab.sms.trim();
+                    return (
+                      <button
+                        key={thread.key}
+                        type="button"
+                        onClick={() => {
+                          setSelectedThreadKey(thread.key);
+                          if (listQuery && matchCount > 0) {
+                            setChatQuery(listQuery);
+                            setChatMatchIdx(0);
+                          } else {
+                            setChatQuery('');
+                            setChatMatchIdx(0);
+                          }
+                        }}
+                        className="flex w-full items-center gap-3 rounded-2xl bg-white p-3 text-right shadow-[0_1px_2px_rgba(15,23,42,0.06)] transition hover:bg-slate-50 active:scale-[0.99]"
+                      >
+                        <div
+                          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-base font-bold text-white"
+                          style={{ backgroundColor: thread.avatarColor }}
+                        >
+                          {thread.title.slice(0, 1).toUpperCase() || '#'}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="truncate text-sm font-bold text-slate-900" dir="auto">
+                              {renderHighlightedText(thread.title, listQuery, false)}
+                            </p>
+                            <span
+                              className="shrink-0 font-mono text-[10px] text-slate-400 tabular-nums"
+                              dir="ltr"
+                            >
+                              {shortDateOrTime(thread.lastMessage.date)}
+                            </span>
+                          </div>
+                          <div className="mt-1 flex items-center justify-between gap-2">
+                            <p className="truncate text-xs text-slate-600" dir="auto">
+                              {!listQuery && lastIsOut && (
+                                <span className="font-medium text-[#2563EB]">أنت: </span>
+                              )}
+                              {renderHighlightedText(snippet, listQuery, false)}
+                            </p>
+                            <span className="shrink-0 rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 tabular-nums">
+                              {matchCount > 0 ? `${matchCount} تطابق` : thread.messages.length}
+                            </span>
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )
             ) : groupedRows.length === 0 ? (
               <div className="flex h-full items-center justify-center px-6 text-center">
                 <p className="text-xs text-slate-500">لا توجد بيانات</p>
@@ -938,41 +1398,6 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
                   }
 
                   const r = row.record;
-                  if (tab === 'sms') {
-                    const col = kindColor(r.kind);
-                    const number = r.a.trim();
-                    const contactName = resolveSmsContactName(r);
-                    const title = contactName || number || 'رقم غير معروف';
-                    const showNumberSub = Boolean(contactName && number && number !== contactName);
-                    return (
-                      <div key={r.id} className="rounded-2xl bg-white p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.06)]">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate text-sm font-bold text-slate-900" dir="auto">
-                              {title}
-                            </p>
-                            {showNumberSub && (
-                              <p className="truncate font-mono text-[11px] text-slate-500" dir="ltr">
-                                {number}
-                              </p>
-                            )}
-                          </div>
-                          <span className="shrink-0 font-mono text-[11px] text-slate-500 tabular-nums" dir="ltr">
-                            {timeOf(r.date)}
-                          </span>
-                        </div>
-                        <div className="mt-1.5">
-                          <span
-                            className="inline-block rounded-full px-2.5 py-0.5 text-[11px] font-medium"
-                            style={{ backgroundColor: `${col}1F`, color: col }}
-                          >
-                            {r.kind}
-                          </span>
-                        </div>
-                        <p className="mt-2 text-[13px] leading-relaxed text-slate-700">{r.b}</p>
-                      </div>
-                    );
-                  }
 
                   if (tab === 'calls') {
                     const col = kindColor(r.kind);
@@ -1076,6 +1501,8 @@ export const ViewerPhone: React.FC<ViewerPhoneProps> = ({
               </div>
             )}
           </div>
+          </>
+          )}
 
           {/* Material 3 Bottom NavigationBar */}
           <div className="grid h-16 shrink-0 grid-cols-4 border-t border-slate-200 bg-white px-1">

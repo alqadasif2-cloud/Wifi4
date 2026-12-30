@@ -144,10 +144,10 @@ fun Viewer(
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 val activeKey = TABS[tab].key
-                if (activeKey == APPS) {
-                    AppsSection()
-                } else {
-                    Section(activeKey, TABS[tab].title)
+                when (activeKey) {
+                    APPS -> AppsSection()
+                    SMS -> SmsSection()
+                    else -> Section(activeKey, TABS[tab].title)
                 }
             }
         }
